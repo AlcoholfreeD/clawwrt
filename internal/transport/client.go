@@ -1,0 +1,196 @@
+package transport
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log"
+	"net/url"
+	"sync"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/liudf0716/clawwrt/internal/config"
+	"github.com/liudf0716/clawwrt/internal/sysutil"
+)
+
+type Dispatcher interface {
+	Dispatch(op, reqID string, raw json.RawMessage) ([]byte, error)
+	GetHeartbeatPayload() map[string]interface{}
+}
+
+type WSClient struct {
+	cfg        *config.Config
+	conn       *websocket.Conn
+	mu         sync.Mutex
+	dispatcher Dispatcher
+	startTime  time.Time
+	stopCh     chan struct{}
+}
+
+func NewWSClient(cfg *config.Config, d Dispatcher) *WSClient {
+	return &WSClient{
+		cfg:        cfg,
+		dispatcher: d,
+		startTime:  time.Now(),
+		stopCh:     make(chan struct{}),
+	}
+}
+
+func (c *WSClient) Run(ctx context.Context) error {
+	backoff := 2 * time.Second
+
+	for {
+		err := c.connect(ctx)
+		if err != nil {
+			log.Printf("Connect error: %v, retrying in %v...", err, backoff)
+			select {
+			case <-time.After(backoff):
+				backoff *= 2
+				if backoff > 60*time.Second {
+					backoff = 60 * time.Second
+				}
+				continue
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+
+		// Reset backoff on success
+		backoff = 2 * time.Second
+
+		// Successfully connected, start read loop and heartbeat
+		errCh := make(chan error, 2)
+		go func() { errCh <- c.readLoop(ctx) }()
+		go func() { errCh <- c.heartbeatLoop(ctx) }()
+
+		select {
+		case err := <-errCh:
+			log.Printf("Connection lost: %v", err)
+			c.close()
+		case <-ctx.Done():
+			c.close()
+			return ctx.Err()
+		}
+	}
+}
+
+func (c *WSClient) connect(ctx context.Context) error {
+	scheme := "ws"
+	if c.cfg.UseSSL {
+		scheme = "wss"
+	}
+
+	u := url.URL{
+		Scheme: scheme,
+		Host:   fmt.Sprintf("%s:%d", c.cfg.ServerAddr, c.cfg.ServerPort),
+		Path:   c.cfg.WSPath,
+	}
+
+	log.Printf("Connecting to %s...", u.String())
+
+	conn, _, err := websocket.DefaultDialer.DialContext(ctx, u.String(), nil)
+	if err != nil {
+		return err
+	}
+
+	c.conn = conn
+
+	// Send connect message
+	msg := c.dispatcher.GetHeartbeatPayload()
+	msg["op"] = "connect"
+	msg["device_id"] = c.cfg.DeviceID
+	msg["token"] = c.cfg.Token
+	msg["req_id"] = fmt.Sprintf("%016x", time.Now().UnixNano())
+
+	return c.SendJSON(msg)
+}
+
+func (c *WSClient) SendJSON(v interface{}) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.conn == nil {
+		return fmt.Errorf("connection closed")
+	}
+	return c.conn.WriteJSON(v)
+}
+
+func (c *WSClient) readLoop(ctx context.Context) error {
+	for {
+		_, message, err := c.conn.ReadMessage()
+		if err != nil {
+			if websocket.IsCloseError(err, 1008) {
+				log.Fatalf("FATAL: Auth failed (1008). Check token.")
+			}
+			return err
+		}
+
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal(message, &raw); err != nil {
+			log.Printf("Unmarshal error: %v", err)
+			continue
+		}
+
+		// Check for op
+		if opRaw, ok := raw["op"]; ok {
+			var op string
+			var reqID string
+			json.Unmarshal(opRaw, &op)
+			if rid, ok := raw["req_id"]; ok {
+				json.Unmarshal(rid, &reqID)
+			}
+
+			go c.handleOp(op, reqID, message)
+		} else if _, ok := raw["response"]; ok {
+			// Ignore server responses to connect/heartbeat
+			log.Printf("Received response: %s", string(message))
+		}
+	}
+}
+
+func (c *WSClient) handleOp(op, reqID string, raw json.RawMessage) {
+	resp, err := c.dispatcher.Dispatch(op, reqID, raw)
+	if err != nil {
+		log.Printf("Dispatch error: %v", err)
+		return
+	}
+	if resp != nil {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.conn != nil {
+			c.conn.WriteMessage(websocket.TextMessage, resp)
+		}
+	}
+}
+
+func (c *WSClient) heartbeatLoop(ctx context.Context) error {
+	ticker := time.NewTicker(time.Duration(c.cfg.HeartbeatInterval) * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ticker.C:
+			// Add sys_info and other reports
+			msg := c.dispatcher.GetHeartbeatPayload()
+			msg["op"] = "heartbeat"
+			msg["device_id"] = c.cfg.DeviceID
+			msg["req_id"] = fmt.Sprintf("%016x", time.Now().UnixNano())
+			msg["sys_info"] = sysutil.CollectSysInfo(c.startTime)
+
+			if err := c.SendJSON(msg); err != nil {
+				return err
+			}
+		case <-ctx.Done():
+			return nil
+		}
+	}
+}
+
+func (c *WSClient) close() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.conn != nil {
+		c.conn.Close()
+		c.conn = nil
+	}
+}

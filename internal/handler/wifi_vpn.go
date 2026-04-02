@@ -1,0 +1,692 @@
+package handler
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+)
+
+func (d *Dispatcher) handleGetWifiInfo(req json.RawMessage) (interface{}, error) {
+	devices, _ := d.uci.GetSections("wireless", "wifi-device")
+	interfaces, _ := d.uci.GetSections("wireless", "wifi-iface")
+
+	resp := make(map[string]interface{})
+	for _, dev := range devices {
+		out, _ := d.uci.Show("wireless." + dev)
+		info := parseUCIShowSection(out)
+
+		ifaceList := make([]map[string]interface{}, 0)
+		for _, iface := range interfaces {
+			parent, _ := d.uci.Get("wireless", iface, "device")
+			if parent != dev {
+				continue
+			}
+
+			ifaceOut, _ := d.uci.Show("wireless." + iface)
+			ifaceInfo := parseUCIShowSection(ifaceOut)
+			ifaceInfo["interface_name"] = iface
+			ifaceList = append(ifaceList, ifaceInfo)
+		}
+
+		info["interfaces"] = ifaceList
+		resp[dev] = info
+	}
+
+	netOut, _ := d.uci.Show("network")
+	availableNetworks := make([]string, 0)
+	for _, line := range strings.Split(netOut, "\n") {
+		if !strings.Contains(line, "=interface") {
+			continue
+		}
+
+		parts := strings.Split(line, ".")
+		if len(parts) < 2 {
+			continue
+		}
+
+		name := strings.Split(parts[1], "=")[0]
+		proto, _ := d.uci.Get("network", name, "proto")
+		if proto == "static" {
+			availableNetworks = append(availableNetworks, name)
+		}
+	}
+	resp["available_networks"] = availableNetworks
+
+	return resp, nil
+}
+
+func (d *Dispatcher) handleSetWifiInfo(req json.RawMessage) (interface{}, error) {
+	var payload struct {
+		Data map[string]map[string]interface{} `json:"data"`
+	}
+	if err := json.Unmarshal(req, &payload); err != nil {
+		return nil, err
+	}
+	if payload.Data == nil {
+		return nil, fmt.Errorf("missing data")
+	}
+
+	for radioName, radioConfig := range payload.Data {
+		if !strings.HasPrefix(radioName, "radio") {
+			continue
+		}
+
+		for _, key := range []string{"channel", "htmode", "cell_density"} {
+			if value, ok := radioConfig[key]; ok {
+				if err := d.uci.Set("wireless", radioName, key, fmt.Sprintf("%v", value)); err != nil {
+					return nil, err
+				}
+			}
+		}
+
+		rawInterfaces, ok := radioConfig["interfaces"]
+		if !ok {
+			continue
+		}
+
+		interfaces, ok := rawInterfaces.([]interface{})
+		if !ok {
+			continue
+		}
+
+		for _, rawInterface := range interfaces {
+			iface, ok := rawInterface.(map[string]interface{})
+			if !ok {
+				continue
+			}
+
+			ifaceName, _ := iface["interface_name"].(string)
+			if ifaceName == "" {
+				continue
+			}
+
+			if err := d.uci.Set("wireless", ifaceName, "device", radioName); err != nil {
+				return nil, err
+			}
+
+			for _, key := range []string{"mode", "ssid", "key", "encryption", "network", "mesh_id"} {
+				if value, ok := iface[key]; ok {
+					if err := d.uci.Set("wireless", ifaceName, key, fmt.Sprintf("%v", value)); err != nil {
+						return nil, err
+					}
+				}
+			}
+
+			if value, ok := iface["disabled"]; ok {
+				disabled := "0"
+				if b, ok := value.(bool); ok && b {
+					disabled = "1"
+				}
+				if s, ok := value.(string); ok && (s == "1" || strings.EqualFold(s, "true")) {
+					disabled = "1"
+				}
+				if err := d.uci.Set("wireless", ifaceName, "disabled", disabled); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
+
+	if err := d.uci.Commit("wireless"); err != nil {
+		return nil, err
+	}
+	_, _ = d.exec.Run("wifi reload", 30*time.Second)
+
+	return map[string]interface{}{
+		"reloaded": true,
+	}, nil
+}
+
+func (d *Dispatcher) handleScanWifi(req json.RawMessage) (interface{}, error) {
+	var p struct {
+		Band   string `json:"band"`
+		Device string `json:"device"`
+	}
+	if err := json.Unmarshal(req, &p); err != nil {
+		return nil, err
+	}
+
+	if p.Device == "" {
+		p.Device = d.selectRadioByBand(p.Band)
+	}
+	if p.Device == "" {
+		p.Device = "radio0"
+	}
+
+	out, err := d.exec.Run(fmt.Sprintf("ubus call iwinfo scan '{\"device\":\"%s\"}'", p.Device), 30*time.Second)
+	if err != nil {
+		out, err = d.exec.Run(fmt.Sprintf("iwinfo %s scan", p.Device), 30*time.Second)
+	}
+
+	if strings.HasPrefix(strings.TrimSpace(out), "{") || strings.HasPrefix(strings.TrimSpace(out), "[") {
+		return json.RawMessage(out), nil
+	}
+	return map[string]string{"scan_result": out}, err
+}
+
+func (d *Dispatcher) selectRadioByBand(pref string) string {
+	if pref == "" {
+		pref = "2g"
+	}
+
+	out, err := d.exec.Run("ubus call network.wireless status", 5*time.Second)
+	if err != nil {
+		if pref == "5g" {
+			return "radio1"
+		}
+		return "radio0"
+	}
+
+	var status map[string]struct {
+		Config map[string]interface{} `json:"config"`
+	}
+	if err := json.Unmarshal([]byte(out), &status); err != nil {
+		if pref == "5g" {
+			return "radio1"
+		}
+		return "radio0"
+	}
+
+	for name, radio := range status {
+		if band, ok := radio.Config["band"].(string); ok && band == pref {
+			return name
+		}
+	}
+
+	if pref == "5g" {
+		return "radio1"
+	}
+	return "radio0"
+}
+
+func (d *Dispatcher) ensureWWANInterface() error {
+	if err := d.uci.Set("network", "wwan", "", "interface"); err != nil {
+		return err
+	}
+	if err := d.uci.Set("network", "wwan", "proto", "dhcp"); err != nil {
+		return err
+	}
+	return d.uci.Commit("network")
+}
+
+func (d *Dispatcher) removeExistingSTAInterfaces() error {
+	ifaces, _ := d.uci.GetSections("wireless", "wifi-iface")
+	for _, iface := range ifaces {
+		mode, _ := d.uci.Get("wireless", iface, "mode")
+		if mode == "sta" {
+			if err := d.uci.Delete("wireless", iface, ""); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (d *Dispatcher) disableMeshInterfaces() {
+	ifaces, _ := d.uci.GetSections("wireless", "wifi-iface")
+	for _, iface := range ifaces {
+		mode, _ := d.uci.Get("wireless", iface, "mode")
+		if mode == "mesh" {
+			_ = d.uci.Set("wireless", iface, "disabled", "1")
+		}
+	}
+}
+
+func (d *Dispatcher) handleSetWifiRelay(req json.RawMessage) (interface{}, error) {
+	var p struct {
+		SSID       string `json:"ssid"`
+		BSSID      string `json:"bssid"`
+		Key        string `json:"key"`
+		Encryption string `json:"encryption"`
+		Band       string `json:"band"`
+		Apply      *bool  `json:"apply"`
+	}
+	if err := json.Unmarshal(req, &p); err != nil {
+		return nil, err
+	}
+	if p.SSID == "" {
+		return nil, fmt.Errorf("missing ssid")
+	}
+
+	apply := true
+	if p.Apply != nil {
+		apply = *p.Apply
+	}
+
+	if p.Encryption == "none" && p.Key != "" {
+		return nil, fmt.Errorf("key must not be provided when encryption is none")
+	}
+	if (strings.HasPrefix(p.Encryption, "psk") || p.Encryption == "sae") && p.Key == "" {
+		return nil, fmt.Errorf("key is required for the selected encryption")
+	}
+
+	if err := d.ensureWWANInterface(); err != nil {
+		return nil, err
+	}
+	if err := d.removeExistingSTAInterfaces(); err != nil {
+		return nil, err
+	}
+
+	dev := d.selectRadioByBand(p.Band)
+	sectionName := "wifinet4"
+	if err := d.uci.Set("wireless", sectionName, "", "wifi-iface"); err != nil {
+		return nil, err
+	}
+
+	for key, value := range map[string]string{
+		"device":   dev,
+		"network":  "wwan",
+		"mode":     "sta",
+		"ssid":     p.SSID,
+		"disabled": "0",
+	} {
+		if err := d.uci.Set("wireless", sectionName, key, value); err != nil {
+			return nil, err
+		}
+	}
+
+	if p.BSSID != "" {
+		if err := d.uci.Set("wireless", sectionName, "bssid", p.BSSID); err != nil {
+			return nil, err
+		}
+	}
+	if p.Encryption != "" {
+		if err := d.uci.Set("wireless", sectionName, "encryption", p.Encryption); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := d.uci.Set("wireless", sectionName, "encryption", "none"); err != nil {
+			return nil, err
+		}
+	}
+	if p.Key != "" {
+		if err := d.uci.Set("wireless", sectionName, "key", p.Key); err != nil {
+			return nil, err
+		}
+	}
+
+	d.disableMeshInterfaces()
+
+	if err := d.uci.Commit("wireless"); err != nil {
+		return nil, err
+	}
+	if err := d.uci.Commit("network"); err != nil {
+		return nil, err
+	}
+
+	if apply {
+		_, _ = d.exec.Run("wifi reload", 30*time.Second)
+	}
+
+	return map[string]interface{}{
+		"ssid":  p.SSID,
+		"band":  p.Band,
+		"apply": apply,
+	}, nil
+}
+
+func (d *Dispatcher) hasDefaultRouteV4() bool {
+	out, err := d.exec.Run("ip route show default 2>/dev/null", 5*time.Second)
+	return err == nil && strings.TrimSpace(out) != ""
+}
+
+func (d *Dispatcher) recoverDefaultRoute() bool {
+	if d.hasDefaultRouteV4() {
+		return true
+	}
+
+	_, _ = d.exec.Run("ifup wan >/dev/null 2>&1", 10*time.Second)
+	if d.hasDefaultRouteV4() {
+		return true
+	}
+
+	_, _ = d.exec.Run("ifup wwan >/dev/null 2>&1", 10*time.Second)
+	if d.hasDefaultRouteV4() {
+		return true
+	}
+
+	_, _ = d.exec.Run("/etc/init.d/network reload >/dev/null 2>&1", 20*time.Second)
+	return d.hasDefaultRouteV4()
+}
+
+func (d *Dispatcher) handleDeleteWifiRelay(req json.RawMessage) (interface{}, error) {
+	var p struct {
+		Apply *bool `json:"apply"`
+	}
+	if err := json.Unmarshal(req, &p); err != nil && string(req) != "" && string(req) != "null" {
+		return nil, err
+	}
+
+	apply := true
+	if p.Apply != nil {
+		apply = *p.Apply
+	}
+
+	if err := d.removeExistingSTAInterfaces(); err != nil {
+		return nil, err
+	}
+	d.disableMeshInterfaces()
+
+	_ = d.uci.Delete("network", "wwan", "")
+	if err := d.uci.Commit("wireless"); err != nil {
+		return nil, err
+	}
+	_ = d.uci.Commit("network")
+
+	defaultRouteRestored := true
+	if apply {
+		_, _ = d.exec.Run("wifi reload", 30*time.Second)
+		if !d.hasDefaultRouteV4() {
+			defaultRouteRestored = d.recoverDefaultRoute()
+		}
+	}
+
+	return map[string]interface{}{
+		"apply":                  apply,
+		"default_route_restored": defaultRouteRestored,
+	}, nil
+}
+
+func (d *Dispatcher) handleGetWireguardVpn(req json.RawMessage) (interface{}, error) {
+	iface := make(map[string]interface{})
+	proto, _ := d.uci.Get("network", "wg0", "proto")
+	if proto == "wireguard" {
+		out, _ := d.uci.Show("network.wg0")
+		iface = parseUCIShowSection(out)
+	}
+
+	peers := make([]map[string]interface{}, 0)
+	sections, _ := d.uci.GetSections("network", "wireguard_wg0")
+	for _, name := range sections {
+		sectionOut, _ := d.uci.Show("network." + name)
+		peer := parseUCIShowSection(sectionOut)
+		peer["_name"] = name
+		peers = append(peers, peer)
+	}
+
+	return map[string]interface{}{
+		"interface": iface,
+		"peers":     peers,
+	}, nil
+}
+
+func (d *Dispatcher) handleSetWireguardVpn(req json.RawMessage) (interface{}, error) {
+	var payload struct {
+		Data struct {
+			Interface map[string]interface{}   `json:"interface"`
+			Peers     []map[string]interface{} `json:"peers"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(req, &payload); err != nil {
+		return nil, err
+	}
+	if payload.Data.Interface == nil {
+		return nil, fmt.Errorf("missing data.interface")
+	}
+
+	privKey, _ := d.uci.Get("network", "wg0", "private_key")
+	if pk, ok := payload.Data.Interface["private_key"].(string); ok && pk != "" {
+		privKey = pk
+	}
+
+	_ = d.uci.Delete("network", "wg0", "")
+	peerSections, _ := d.uci.GetSections("network", "wireguard_wg0")
+	for _, peer := range peerSections {
+		_ = d.uci.Delete("network", peer, "")
+	}
+
+	if err := d.uci.Set("network", "wg0", "", "interface"); err != nil {
+		return nil, err
+	}
+	if err := d.uci.Set("network", "wg0", "proto", "wireguard"); err != nil {
+		return nil, err
+	}
+	for k, v := range payload.Data.Interface {
+		if k == "_name" || k == "_type" || k == "proto" || k == "private_key" {
+			continue
+		}
+		if err := d.uci.Set("network", "wg0", k, fmt.Sprintf("%v", v)); err != nil {
+			return nil, err
+		}
+	}
+	if privKey != "" {
+		if err := d.uci.Set("network", "wg0", "private_key", privKey); err != nil {
+			return nil, err
+		}
+	}
+
+	for _, peer := range payload.Data.Peers {
+		name, err := d.uci.Add("network", "wireguard_wg0")
+		if err != nil {
+			return nil, err
+		}
+		for k, v := range peer {
+			if k == "_name" || k == "_type" || k == "interface" {
+				continue
+			}
+			if err := d.uci.Set("network", name, k, fmt.Sprintf("%v", v)); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	if err := d.uci.Commit("network"); err != nil {
+		return nil, err
+	}
+
+	out, err := d.exec.Run("ifdown wg0 >/dev/null 2>&1; ifup wg0 >/dev/null 2>&1", 30*time.Second)
+	resp := map[string]interface{}{}
+	if err != nil {
+		resp["ifup_exit_code"] = 1
+		resp["apply_output"] = out
+	}
+	return resp, nil
+}
+
+func (d *Dispatcher) handleGetWireguardVpnStatus(req json.RawMessage) (interface{}, error) {
+	out, err := d.exec.Run("wg show 2>&1", 10*time.Second)
+	return map[string]string{"status": out}, err
+}
+
+func (d *Dispatcher) handleGenerateWireguardKeys(req json.RawMessage) (interface{}, error) {
+	priv, err := d.exec.Run("wg genkey", 5*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	priv = strings.TrimSpace(priv)
+
+	pub, err := d.exec.Run(fmt.Sprintf("printf '%%s' '%s' | wg pubkey", priv), 5*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	pub = strings.TrimSpace(pub)
+
+	if err := d.uci.Set("network", "wg0", "", "interface"); err != nil {
+		return nil, err
+	}
+	if err := d.uci.Set("network", "wg0", "proto", "wireguard"); err != nil {
+		return nil, err
+	}
+	if err := d.uci.Set("network", "wg0", "private_key", priv); err != nil {
+		return nil, err
+	}
+	if err := d.uci.Commit("network"); err != nil {
+		return nil, err
+	}
+
+	return map[string]string{"public_key": pub}, nil
+}
+
+func (d *Dispatcher) handleGetIpsecVpn(req json.RawMessage) (interface{}, error) {
+	return nil, fmt.Errorf("ipsec vpn is not supported yet")
+}
+
+func (d *Dispatcher) handleSetIpsecVpn(req json.RawMessage) (interface{}, error) {
+	return nil, fmt.Errorf("ipsec vpn is not supported yet")
+}
+
+func (d *Dispatcher) handleGetIpsecVpnStatus(req json.RawMessage) (interface{}, error) {
+	return nil, fmt.Errorf("ipsec vpn is not supported yet")
+}
+
+func (d *Dispatcher) handleGetVpnRoutes(req json.RawMessage) (interface{}, error) {
+	var payload struct {
+		Data struct {
+			Interface string `json:"interface"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(req, &payload)
+
+	iface := payload.Data.Interface
+	if iface == "" {
+		iface = "wg0"
+	}
+
+	out, err := d.exec.Run(fmt.Sprintf("ip route show dev %s proto static", iface), 10*time.Second)
+	if err != nil && strings.TrimSpace(out) == "" {
+		return nil, err
+	}
+
+	return map[string]interface{}{
+		"interface": iface,
+		"routes":    parseRouteTable(out),
+	}, nil
+}
+
+func (d *Dispatcher) getDefaultGateway() string {
+	out, err := d.exec.Run("ip route show default 2>/dev/null | head -1 | awk '{for(i=1;i<=NF;i++) if($i==\"via\") print $(i+1)}'", 5*time.Second)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(out)
+}
+
+func (d *Dispatcher) handleSetVpnRoutes(req json.RawMessage) (interface{}, error) {
+	var payload struct {
+		Data struct {
+			Interface  string          `json:"interface"`
+			Mode       string          `json:"mode"`
+			Routes     json.RawMessage `json:"routes"`
+			ExcludeIPs []string        `json:"exclude_ips"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(req, &payload); err != nil {
+		return nil, err
+	}
+
+	iface := payload.Data.Interface
+	if iface == "" {
+		iface = "wg0"
+	}
+	mode := payload.Data.Mode
+	if mode == "" {
+		mode = "selective"
+	}
+
+	_, _ = d.exec.Run(fmt.Sprintf("ip route flush dev %s proto static", iface), 10*time.Second)
+
+	added := 0
+	failed := 0
+
+	if mode == "full_tunnel" {
+		gw := d.getDefaultGateway()
+		if gw == "" && len(payload.Data.ExcludeIPs) > 0 {
+			return nil, fmt.Errorf("cannot detect default gateway for exclude_ips")
+		}
+
+		for _, exclude := range payload.Data.ExcludeIPs {
+			dest := normalizeCIDR(exclude)
+			if dest == "" {
+				continue
+			}
+			if _, err := d.exec.Run(fmt.Sprintf("ip route add %s via %s proto static", dest, gw), 10*time.Second); err == nil {
+				added++
+			} else {
+				failed++
+			}
+		}
+
+		for _, dest := range []string{"0.0.0.0/1", "128.0.0.0/1"} {
+			if _, err := d.exec.Run(fmt.Sprintf("ip route add %s dev %s proto static", dest, iface), 10*time.Second); err == nil {
+				added++
+			} else {
+				failed++
+			}
+		}
+	} else {
+		routes, err := parseRouteTargets(payload.Data.Routes)
+		if err != nil {
+			return nil, err
+		}
+		if len(routes) == 0 {
+			return nil, fmt.Errorf("missing routes")
+		}
+
+		for _, route := range routes {
+			if _, err := d.exec.Run(fmt.Sprintf("ip route add %s dev %s proto static", route.dest, iface), 10*time.Second); err == nil {
+				added++
+			} else {
+				failed++
+			}
+		}
+	}
+
+	return map[string]interface{}{
+		"interface": iface,
+		"mode":      mode,
+		"added":     added,
+		"failed":    failed,
+	}, nil
+}
+
+func (d *Dispatcher) handleDeleteVpnRoutes(req json.RawMessage) (interface{}, error) {
+	var payload struct {
+		Data struct {
+			Interface string          `json:"interface"`
+			FlushAll  bool            `json:"flush_all"`
+			Routes    json.RawMessage `json:"routes"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(req, &payload); err != nil {
+		return nil, err
+	}
+
+	iface := payload.Data.Interface
+	if iface == "" {
+		iface = "wg0"
+	}
+
+	deleted := 0
+	failed := 0
+	if payload.Data.FlushAll {
+		if _, err := d.exec.Run(fmt.Sprintf("ip route flush dev %s proto static", iface), 10*time.Second); err != nil {
+			failed = 1
+		} else {
+			deleted = -1
+		}
+	} else {
+		routes, err := parseRouteTargets(payload.Data.Routes)
+		if err != nil {
+			return nil, err
+		}
+		if len(routes) == 0 {
+			return nil, fmt.Errorf("missing routes")
+		}
+
+		for _, route := range routes {
+			if _, err := d.exec.Run(fmt.Sprintf("ip route del %s dev %s proto static", route.dest, iface), 10*time.Second); err == nil {
+				deleted++
+			} else {
+				failed++
+			}
+		}
+	}
+
+	return map[string]interface{}{
+		"interface": iface,
+		"deleted":   deleted,
+		"failed":    failed,
+		"flush_all": payload.Data.FlushAll,
+	}, nil
+}
