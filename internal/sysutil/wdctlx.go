@@ -1,6 +1,7 @@
 package sysutil
 
 import (
+	"bytes"
 	"io"
 	"net"
 	"os"
@@ -33,13 +34,44 @@ func (w *WdctlxClient) Send(command string) (string, error) {
 	if _, err := conn.Write([]byte(command)); err != nil {
 		return "", err
 	}
-
-	// Read response
-	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-	resp, err := io.ReadAll(conn)
-	if err != nil {
-		return "", err
+	if unixConn, ok := conn.(*net.UnixConn); ok {
+		if err := unixConn.CloseWrite(); err != nil {
+			return "", err
+		}
 	}
 
-	return string(resp), nil
+	return readWdctlxResponse(conn)
+}
+
+func readWdctlxResponse(conn net.Conn) (string, error) {
+	const firstByteTimeout = 5 * time.Second
+	const idleTimeout = 200 * time.Millisecond
+
+	var buf bytes.Buffer
+	tmp := make([]byte, 4096)
+	deadline := time.Now().Add(firstByteTimeout)
+
+	for {
+		if err := conn.SetReadDeadline(deadline); err != nil {
+			return "", err
+		}
+
+		n, err := conn.Read(tmp)
+		if n > 0 {
+			if _, writeErr := buf.Write(tmp[:n]); writeErr != nil {
+				return "", writeErr
+			}
+			deadline = time.Now().Add(idleTimeout)
+		}
+		if err == nil {
+			continue
+		}
+		if err == io.EOF {
+			return buf.String(), nil
+		}
+		if netErr, ok := err.(net.Error); ok && netErr.Timeout() && buf.Len() > 0 {
+			return buf.String(), nil
+		}
+		return "", err
+	}
 }
