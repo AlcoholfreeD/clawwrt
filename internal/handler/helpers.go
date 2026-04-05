@@ -155,3 +155,112 @@ func atoiDefault(s string, fallback int) int {
 	}
 	return fallback
 }
+
+// parseWireguardConf parses a wg-quick style WireGuard config into an interface map and peer list.
+func parseWireguardConf(content string) (map[string]interface{}, []map[string]interface{}) {
+	iface := make(map[string]interface{})
+	var peers []map[string]interface{}
+
+	var current *map[string]interface{}
+	for _, line := range strings.Split(content, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+
+		if strings.HasPrefix(line, "[Interface]") {
+			m := make(map[string]interface{})
+			iface = m
+			current = &m
+			continue
+		}
+		if strings.HasPrefix(line, "[Peer]") {
+			m := make(map[string]interface{})
+			peers = append(peers, m)
+			current = &m
+			continue
+		}
+
+		if current == nil {
+			continue
+		}
+
+		parts := strings.SplitN(line, "=", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		key := strings.TrimSpace(parts[0])
+		val := strings.TrimSpace(parts[1])
+		(*current)[key] = val
+	}
+
+	if peers == nil {
+		peers = make([]map[string]interface{}, 0)
+	}
+	return iface, peers
+}
+
+// buildWireguardConf builds a wg-quick style config string from an interface map and peer list.
+func buildWireguardConf(iface map[string]interface{}, peers []map[string]interface{}) string {
+	var sb strings.Builder
+
+	sb.WriteString("[Interface]\n")
+	// Order keys for consistency: PrivateKey, Address, ListenPort, DNS, MTU
+	for _, key := range []string{"PrivateKey", "Address", "ListenPort", "DNS", "MTU"} {
+		if v, ok := iface[key]; ok && v != "" {
+			sb.WriteString(fmt.Sprintf("%s = %s\n", key, v))
+		}
+	}
+	// Append any remaining keys not in the standard order
+	for k, v := range iface {
+		if k == "PrivateKey" || k == "Address" || k == "ListenPort" || k == "DNS" || k == "MTU" ||
+			k == "_name" || k == "_type" || k == "proto" {
+			continue
+		}
+		if v != "" {
+			sb.WriteString(fmt.Sprintf("%s = %s\n", k, v))
+		}
+	}
+
+	for _, peer := range peers {
+		sb.WriteString("\n[Peer]\n")
+		for _, key := range []string{"PublicKey", "PresharedKey", "Endpoint", "PersistentKeepalive"} {
+			if v, ok := peer[key]; ok && v != "" {
+				sb.WriteString(fmt.Sprintf("%s = %s\n", key, v))
+			}
+		}
+		// AllowedIPs can have multiple values
+		if allowedIPs, ok := peer["allowed_ips"]; ok {
+			switch v := allowedIPs.(type) {
+			case string:
+				if v != "" {
+					for _, ip := range strings.Split(v, ",") {
+						ip = strings.TrimSpace(ip)
+						if ip != "" {
+							sb.WriteString(fmt.Sprintf("AllowedIPs = %s\n", ip))
+						}
+					}
+				}
+			case []interface{}:
+				for _, ip := range v {
+					if s, ok := ip.(string); ok && s != "" {
+						sb.WriteString(fmt.Sprintf("AllowedIPs = %s\n", s))
+					}
+				}
+			}
+		}
+		// Append any remaining peer keys
+		for k, v := range peer {
+			if k == "PublicKey" || k == "PresharedKey" || k == "Endpoint" ||
+				k == "PersistentKeepalive" || k == "allowed_ips" ||
+				k == "_name" || k == "_type" || k == "interface" {
+				continue
+			}
+			if v != "" {
+				sb.WriteString(fmt.Sprintf("%s = %s\n", k, v))
+			}
+		}
+	}
+
+	return sb.String()
+}

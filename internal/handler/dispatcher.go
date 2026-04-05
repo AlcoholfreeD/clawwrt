@@ -13,20 +13,22 @@ import (
 type HandlerFunc func(req json.RawMessage) (interface{}, error)
 
 type Dispatcher struct {
-	routes map[string]HandlerFunc
-	uci    *sysutil.UCI
-	exec   *sysutil.Executor
-	wdctlx *sysutil.WdctlxClient
-	start  time.Time
+	routes  map[string]HandlerFunc
+	uci     *sysutil.UCI
+	exec    *sysutil.Executor
+	wdctlx  *sysutil.WdctlxClient
+	distro  *sysutil.DistroInfo
+	start   time.Time
 }
 
 func NewDispatcher(uci *sysutil.UCI, exec *sysutil.Executor, wdctlx *sysutil.WdctlxClient) *Dispatcher {
 	d := &Dispatcher{
-		routes: make(map[string]HandlerFunc),
-		uci:    uci,
-		exec:   exec,
-		wdctlx: wdctlx,
-		start:  time.Now(),
+		routes:  make(map[string]HandlerFunc),
+		uci:     uci,
+		exec:    exec,
+		wdctlx:  wdctlx,
+		distro:  sysutil.DetectDistro(),
+		start:   time.Now(),
 	}
 
 	d.registerRoutes()

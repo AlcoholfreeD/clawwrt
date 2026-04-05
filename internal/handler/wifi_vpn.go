@@ -389,6 +389,14 @@ func (d *Dispatcher) handleDeleteWifiRelay(req json.RawMessage) (interface{}, er
 }
 
 func (d *Dispatcher) handleGetWireguardVpn(req json.RawMessage) (interface{}, error) {
+	if d.distro.IsOpenWrt() {
+		return d.handleGetWireguardVpnOpenWrt()
+	}
+	return d.handleGetWireguardVpnGeneric()
+}
+
+// handleGetWireguardVpnOpenWrt reads WireGuard config from UCI (OpenWrt native).
+func (d *Dispatcher) handleGetWireguardVpnOpenWrt() (interface{}, error) {
 	iface := make(map[string]interface{})
 	proto, _ := d.uci.Get("network", "wg0", "proto")
 	if proto == "wireguard" {
@@ -411,7 +419,33 @@ func (d *Dispatcher) handleGetWireguardVpn(req json.RawMessage) (interface{}, er
 	}, nil
 }
 
+// handleGetWireguardVpnGeneric reads WireGuard config from /etc/wireguard/wg0.conf (Ubuntu/CentOS).
+func (d *Dispatcher) handleGetWireguardVpnGeneric() (interface{}, error) {
+	out, err := d.exec.Run("cat /etc/wireguard/wg0.conf 2>/dev/null", 5*time.Second)
+	if err != nil {
+		return map[string]interface{}{
+			"interface": map[string]interface{}{},
+			"peers":     []map[string]interface{}{},
+		}, nil
+	}
+
+	iface, peers := parseWireguardConf(out)
+
+	return map[string]interface{}{
+		"interface": iface,
+		"peers":     peers,
+	}, nil
+}
+
 func (d *Dispatcher) handleSetWireguardVpn(req json.RawMessage) (interface{}, error) {
+	if d.distro.IsOpenWrt() {
+		return d.handleSetWireguardVpnOpenWrt(req)
+	}
+	return d.handleSetWireguardVpnGeneric(req)
+}
+
+// handleSetWireguardVpnOpenWrt configures WireGuard via UCI (OpenWrt native).
+func (d *Dispatcher) handleSetWireguardVpnOpenWrt(req json.RawMessage) (interface{}, error) {
 	var payload struct {
 		Data struct {
 			Interface map[string]interface{}   `json:"interface"`
@@ -484,12 +518,58 @@ func (d *Dispatcher) handleSetWireguardVpn(req json.RawMessage) (interface{}, er
 	return resp, nil
 }
 
+// handleSetWireguardVpnGeneric configures WireGuard via wg-quick conf (Ubuntu/CentOS).
+func (d *Dispatcher) handleSetWireguardVpnGeneric(req json.RawMessage) (interface{}, error) {
+	var payload struct {
+		Data struct {
+			Interface map[string]interface{}   `json:"interface"`
+			Peers     []map[string]interface{} `json:"peers"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(req, &payload); err != nil {
+		return nil, err
+	}
+	if payload.Data.Interface == nil {
+		return nil, fmt.Errorf("missing data.interface")
+	}
+
+	// Build wg-quick style config
+	conf := buildWireguardConf(payload.Data.Interface, payload.Data.Peers)
+
+	// Ensure config directory exists
+	_, _ = d.exec.Run("mkdir -p /etc/wireguard", 5*time.Second)
+
+	// Write config file (use printf to avoid shell escaping issues with heredoc)
+	escapedConf := strings.ReplaceAll(conf, "'", "'\\''")
+	_, err := d.exec.Run(fmt.Sprintf("printf '%s' > /etc/wireguard/wg0.conf", escapedConf), 5*time.Second)
+	if err != nil {
+		return nil, fmt.Errorf("failed to write wg0.conf: %v", err)
+	}
+
+	// Apply: down then up
+	out, applyErr := d.exec.Run("wg-quick down wg0 2>/dev/null; wg-quick up wg0 2>&1", 30*time.Second)
+	resp := map[string]interface{}{}
+	if applyErr != nil {
+		resp["wg_quick_exit_code"] = 1
+		resp["apply_output"] = out
+	}
+	return resp, nil
+}
+
 func (d *Dispatcher) handleGetWireguardVpnStatus(req json.RawMessage) (interface{}, error) {
 	out, err := d.exec.Run("wg show 2>&1", 10*time.Second)
 	return map[string]string{"status": out}, err
 }
 
 func (d *Dispatcher) handleGenerateWireguardKeys(req json.RawMessage) (interface{}, error) {
+	if d.distro.IsOpenWrt() {
+		return d.handleGenerateWireguardKeysOpenWrt()
+	}
+	return d.handleGenerateWireguardKeysGeneric()
+}
+
+// handleGenerateWireguardKeysOpenWrt generates keys and stores private key in UCI.
+func (d *Dispatcher) handleGenerateWireguardKeysOpenWrt() (interface{}, error) {
 	priv, err := d.exec.Run("wg genkey", 5*time.Second)
 	if err != nil {
 		return nil, err
@@ -513,6 +593,33 @@ func (d *Dispatcher) handleGenerateWireguardKeys(req json.RawMessage) (interface
 	}
 	if err := d.uci.Commit("network"); err != nil {
 		return nil, err
+	}
+
+	return map[string]string{"public_key": pub}, nil
+}
+
+// handleGenerateWireguardKeysGeneric generates keys and stores private key in wg0.conf (Ubuntu/CentOS).
+func (d *Dispatcher) handleGenerateWireguardKeysGeneric() (interface{}, error) {
+	priv, err := d.exec.Run("wg genkey", 5*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	priv = strings.TrimSpace(priv)
+
+	pub, err := d.exec.Run(fmt.Sprintf("printf '%%s' '%s' | wg pubkey", priv), 5*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	pub = strings.TrimSpace(pub)
+
+	// Ensure config directory exists
+	_, _ = d.exec.Run("mkdir -p /etc/wireguard", 5*time.Second)
+
+	// Write minimal config with private key
+	escapedPriv := strings.ReplaceAll(priv, "'", "'\\''")
+	_, err = d.exec.Run(fmt.Sprintf("printf '[Interface]\\nPrivateKey = %s\\n' > /etc/wireguard/wg0.conf", escapedPriv), 5*time.Second)
+	if err != nil {
+		return nil, fmt.Errorf("failed to write wg0.conf: %v", err)
 	}
 
 	return map[string]string{"public_key": pub}, nil
