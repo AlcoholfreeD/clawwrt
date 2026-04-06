@@ -75,23 +75,43 @@
     .g1{width:260px;height:260px;background:#22d3ee;top:-40px;left:10%}
     .g2{width:300px;height:300px;background:#a78bfa;bottom:-60px;right:10%}
 
-    /* product mock */
-    .mock{
-      margin:60px auto 20px;
-      width:min(420px,90%);
-      height:220px;
-      border-radius:20px;
-      background:linear-gradient(145deg,#111827,#1f2937);
-      box-shadow:0 20px 60px rgba(0,0,0,.6),inset 0 0 30px rgba(255,255,255,.05);
+    .product-stage{
+      margin:50px auto 10px;
+      width:min(720px,100%);
+      padding:28px;
+      border-radius:28px;
+      border:1px solid var(--border);
+      background:linear-gradient(180deg, rgba(255,255,255,.05), rgba(255,255,255,.03));
+      box-shadow:0 20px 60px rgba(0,0,0,.45);
       position:relative;
-      transform:perspective(800px) rotateX(10deg);
+      overflow:hidden;
     }
-    .mock::after{
+    .product-stage::before{
       content:"";
       position:absolute;
-      inset:0;
-      border-radius:20px;
-      border:1px solid rgba(255,255,255,.08);
+      inset:18px;
+      border-radius:22px;
+      background:radial-gradient(circle at top, rgba(34,211,238,.14), transparent 36%);
+      border:1px solid rgba(255,255,255,.06);
+      pointer-events:none;
+    }
+    .product-photo{
+      position:relative;
+      z-index:1;
+      width:100%;
+      display:block;
+      object-fit:contain;
+      filter:drop-shadow(0 24px 60px rgba(0,0,0,.35));
+    }
+    .product-caption{
+      position:relative;
+      z-index:1;
+      margin-top:14px;
+      text-align:center;
+      color:var(--muted);
+      font-size:13px;
+      letter-spacing:.08em;
+      text-transform:uppercase;
     }
 
     /* features */
@@ -144,58 +164,9 @@
         <button type="button" class="btn btn-ghost" onclick="scrollToFeatures()">了解功能</button>
       </div>
 
-      <div style="display:flex;justify-content:center;margin-top:40px">
-        <svg viewBox="0 0 500 260" width="100%" style="max-width:460px">
-          <defs>
-            <linearGradient id="grad" x1="0" y1="0" x2="1" y2="1">
-              <stop offset="0%" stop-color="#22d3ee"/>
-              <stop offset="100%" stop-color="#a78bfa"/>
-            </linearGradient>
-            <filter id="glow">
-              <feGaussianBlur stdDeviation="3" result="coloredBlur"/>
-              <feMerge>
-                <feMergeNode in="coloredBlur"/>
-                <feMergeNode in="SourceGraphic"/>
-              </feMerge>
-            </filter>
-          </defs>
-
-          <!-- body -->
-          <rect x="40" y="110" rx="14" ry="14" width="420" height="100" fill="#111827" stroke="rgba(255,255,255,0.08)"/>
-
-          <!-- antennas -->
-          <g stroke="#374151" stroke-width="6" stroke-linecap="round">
-            <line x1="120" y1="110" x2="120" y2="30"/>
-            <line x1="170" y1="110" x2="170" y2="25"/>
-            <line x1="220" y1="110" x2="220" y2="20"/>
-            <line x1="270" y1="110" x2="270" y2="25"/>
-            <line x1="320" y1="110" x2="320" y2="30"/>
-          </g>
-
-          <!-- lights -->
-          <circle cx="120" cy="170" r="5" fill="#22c55e">
-            <animate attributeName="opacity" values="1;0.3;1" dur="2s" repeatCount="indefinite"/>
-          </circle>
-          <circle cx="150" cy="170" r="5" fill="#22c55e">
-            <animate attributeName="opacity" values="1;0.2;1" dur="2.5s" repeatCount="indefinite"/>
-          </circle>
-          <circle cx="180" cy="170" r="5" fill="#22c55e">
-            <animate attributeName="opacity" values="1;0.4;1" dur="3s" repeatCount="indefinite"/>
-          </circle>
-
-          <!-- title -->
-          <text x="250" y="150" text-anchor="middle" fill="url(#grad)" font-size="20" font-weight="700">LOBSTER ROUTER</text>
-
-          <!-- signal waves -->
-          <g stroke="url(#grad)" stroke-width="2" fill="none" filter="url(#glow)">
-            <path d="M250 40 Q250 10 250 -10">
-              <animate attributeName="opacity" values="0;1;0" dur="2s" repeatCount="indefinite"/>
-            </path>
-            <path d="M250 50 Q250 20 250 0">
-              <animate attributeName="opacity" values="0;1;0" dur="2s" begin="0.5s" repeatCount="indefinite"/>
-            </path>
-          </g>
-        </svg>
+      <div class="product-stage">
+        <img class="product-photo" src="openclaw-router.png" alt="龙虾路由器实物照片" />
+        <div class="product-caption">OpenClaw Router Product Shot</div>
       </div>
     </section>
 
