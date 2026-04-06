@@ -1,0 +1,722 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>龙虾路由器 · 黑客松演示</title>
+<style>
+:root{
+  --bg:#07111f;
+  --panel:rgba(8,18,34,0.82);
+  --panel-strong:rgba(10,24,44,0.92);
+  --line:rgba(122,185,255,0.18);
+  --text:#f5f8ff;
+  --muted:#9eb1cf;
+  --cyan:#57e0ff;
+  --blue:#4da4ff;
+  --lime:#8effa4;
+  --amber:#ffd36f;
+  --shadow:0 24px 80px rgba(0,0,0,0.42);
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{
+  font-family:"Inter","Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  color:var(--text);
+  background:
+    radial-gradient(circle at 15% 10%, rgba(77,164,255,0.22), transparent 24%),
+    radial-gradient(circle at 85% 18%, rgba(87,224,255,0.16), transparent 20%),
+    radial-gradient(circle at 50% 100%, rgba(142,255,164,0.12), transparent 24%),
+    linear-gradient(135deg, #030813 0%, #07111f 42%, #0a1830 100%);
+  overflow:hidden;
+}
+body::before{
+  content:"";
+  position:fixed;
+  inset:0;
+  background-image:
+    linear-gradient(rgba(255,255,255,0.035) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255,255,255,0.035) 1px, transparent 1px);
+  background-size:54px 54px;
+  pointer-events:none;
+}
+.deck{
+  position:relative;
+  width:100vw;
+  height:100vh;
+}
+.slide{
+  position:absolute;
+  inset:0;
+  display:none;
+  padding:44px 56px 92px;
+}
+.slide.active{
+  display:flex;
+}
+.frame{
+  width:100%;
+  height:100%;
+  display:flex;
+  flex-direction:column;
+  border:1px solid var(--line);
+  border-radius:32px;
+  background:linear-gradient(180deg, rgba(7,17,31,0.88), rgba(9,20,37,0.74));
+  box-shadow:var(--shadow);
+  overflow:hidden;
+}
+.frame::before{
+  content:"";
+  position:absolute;
+  inset:44px 56px 92px;
+  border-radius:32px;
+  background:radial-gradient(circle at top right, rgba(87,224,255,0.08), transparent 28%);
+  pointer-events:none;
+}
+.slide-head{
+  position:relative;
+  z-index:1;
+  display:flex;
+  justify-content:space-between;
+  align-items:center;
+  gap:16px;
+  padding:24px 30px 14px;
+}
+.brand{
+  display:flex;
+  align-items:center;
+  gap:14px;
+}
+.brand-badge{
+  width:44px;
+  height:44px;
+  display:grid;
+  place-items:center;
+  border-radius:14px;
+  background:linear-gradient(135deg, rgba(87,224,255,0.2), rgba(77,164,255,0.28));
+  border:1px solid rgba(255,255,255,0.12);
+  font-weight:800;
+}
+.brand-copy strong{
+  display:block;
+  font-size:17px;
+  letter-spacing:0.03em;
+}
+.brand-copy span{
+  color:var(--muted);
+  font-size:12px;
+}
+.slide-no{
+  padding:10px 14px;
+  border-radius:999px;
+  border:1px solid var(--line);
+  background:rgba(255,255,255,0.04);
+  color:var(--muted);
+  font-size:13px;
+}
+.content{
+  position:relative;
+  z-index:1;
+  flex:1;
+  display:grid;
+  gap:22px;
+  padding:10px 30px 30px;
+}
+.hero-layout{
+  grid-template-columns:1.15fr 0.85fr;
+  align-items:center;
+}
+.two-col{
+  grid-template-columns:1fr 1fr;
+  align-items:stretch;
+}
+.title-xl{
+  margin:0;
+  font-size:clamp(44px, 6vw, 80px);
+  line-height:0.98;
+  letter-spacing:-0.05em;
+}
+.title-lg{
+  margin:0;
+  font-size:clamp(32px, 4vw, 52px);
+  line-height:1.06;
+  letter-spacing:-0.04em;
+}
+.eyebrow{
+  display:inline-flex;
+  margin-bottom:18px;
+  padding:8px 12px;
+  border-radius:999px;
+  border:1px solid rgba(87,224,255,0.24);
+  background:rgba(87,224,255,0.08);
+  color:var(--cyan);
+  font-size:12px;
+  letter-spacing:0.12em;
+  text-transform:uppercase;
+}
+.lead{
+  margin:18px 0 0;
+  color:#dbe7ff;
+  font-size:20px;
+  line-height:1.75;
+  max-width:760px;
+}
+.lead strong{
+  color:var(--lime);
+}
+.muted{
+  color:var(--muted);
+}
+.card{
+  padding:24px;
+  border-radius:26px;
+  background:var(--panel);
+  border:1px solid rgba(255,255,255,0.08);
+  box-shadow:var(--shadow);
+}
+.card-strong{
+  background:var(--panel-strong);
+}
+.stack{
+  display:grid;
+  gap:18px;
+}
+.metrics{
+  display:grid;
+  grid-template-columns:repeat(3, 1fr);
+  gap:16px;
+}
+.metric strong{
+  display:block;
+  font-size:34px;
+  line-height:1;
+  color:var(--lime);
+}
+.metric span{
+  display:block;
+  margin-top:10px;
+  color:var(--muted);
+  font-size:14px;
+  line-height:1.6;
+}
+.list{
+  display:grid;
+  gap:14px;
+}
+.list-item{
+  padding:18px 20px;
+  border-radius:22px;
+  border:1px solid rgba(255,255,255,0.08);
+  background:rgba(255,255,255,0.04);
+}
+.list-item strong{
+  display:block;
+  margin-bottom:8px;
+  font-size:22px;
+}
+.list-item span{
+  color:var(--muted);
+  font-size:16px;
+  line-height:1.7;
+}
+.big-points{
+  display:grid;
+  gap:16px;
+}
+.big-point{
+  padding:20px 22px;
+  border-radius:24px;
+  border:1px solid rgba(255,255,255,0.08);
+  background:rgba(255,255,255,0.04);
+  font-size:26px;
+  line-height:1.45;
+}
+.big-point strong{
+  color:var(--cyan);
+}
+.router-card{
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  min-height:100%;
+}
+.photo-card{
+  position:relative;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  min-height:100%;
+  overflow:hidden;
+}
+.photo-card::before{
+  content:"";
+  position:absolute;
+  inset:24px;
+  border-radius:28px;
+  background:
+    radial-gradient(circle at top, rgba(87,224,255,0.14), transparent 34%),
+    linear-gradient(180deg, rgba(255,255,255,0.03), rgba(255,255,255,0.02));
+  border:1px solid rgba(255,255,255,0.08);
+}
+.product-photo-wrap{
+  position:relative;
+  z-index:1;
+  width:min(100%, 520px);
+}
+.product-photo{
+  width:100%;
+  display:block;
+  object-fit:contain;
+  filter:drop-shadow(0 24px 60px rgba(0,0,0,0.45));
+}
+.photo-caption{
+  margin-top:14px;
+  text-align:center;
+  color:var(--muted);
+  font-size:13px;
+  letter-spacing:0.06em;
+  text-transform:uppercase;
+}
+.router{
+  width:min(100%, 420px);
+  padding:34px 24px 24px;
+  border-radius:28px;
+  border:1px solid rgba(255,255,255,0.08);
+  background:linear-gradient(180deg, rgba(12,26,46,0.95), rgba(6,14,28,0.95));
+  box-shadow:inset 0 0 40px rgba(87,224,255,0.08);
+}
+.router-antennas{
+  display:flex;
+  justify-content:space-between;
+  margin:0 26px 20px;
+}
+.router-antennas span{
+  width:4px;
+  height:72px;
+  border-radius:999px;
+  background:linear-gradient(180deg, rgba(255,255,255,0.15), rgba(255,255,255,0.72));
+}
+.router-body{
+  padding:24px;
+  border-radius:24px;
+  border:1px solid rgba(255,255,255,0.08);
+  background:linear-gradient(135deg, #0f2542, #091423);
+}
+.router-title{
+  font-size:18px;
+  letter-spacing:0.18em;
+  color:var(--cyan);
+}
+.router-grid{
+  display:grid;
+  grid-template-columns:repeat(3, 1fr);
+  gap:10px;
+  margin-top:18px;
+}
+.router-grid div{
+  padding:12px 8px;
+  border-radius:18px;
+  background:rgba(255,255,255,0.05);
+  text-align:center;
+  color:var(--muted);
+  font-size:12px;
+}
+.router-grid strong{
+  display:block;
+  margin-top:6px;
+  color:var(--text);
+  font-size:15px;
+}
+.center{
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  text-align:center;
+}
+.closing{
+  max-width:920px;
+}
+.closing p{
+  margin:22px 0 0;
+  font-size:22px;
+  line-height:1.8;
+  color:#dbe7ff;
+}
+.quote{
+  margin-top:26px;
+  font-size:28px;
+  line-height:1.5;
+  color:var(--lime);
+}
+.closing-cta{
+  margin-top:30px;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  gap:28px;
+  flex-wrap:wrap;
+}
+.qr-card{
+  padding:16px;
+  border-radius:24px;
+  background:rgba(255,255,255,0.05);
+  border:1px solid rgba(255,255,255,0.08);
+  box-shadow:var(--shadow);
+}
+.qr-card img{
+  display:block;
+  width:176px;
+  height:176px;
+  object-fit:cover;
+  border-radius:18px;
+}
+.qr-copy{
+  max-width:320px;
+  text-align:left;
+}
+.qr-copy strong{
+  display:block;
+  font-size:24px;
+  color:var(--cyan);
+}
+.qr-copy span{
+  display:block;
+  margin-top:10px;
+  color:var(--muted);
+  font-size:16px;
+  line-height:1.8;
+}
+.nav{
+  position:fixed;
+  right:26px;
+  bottom:22px;
+  z-index:5;
+  display:flex;
+  align-items:center;
+  gap:12px;
+}
+.nav button{
+  min-width:108px;
+  padding:13px 18px;
+  border:1px solid var(--line);
+  border-radius:16px;
+  background:rgba(8,18,34,0.88);
+  color:var(--text);
+  font-weight:700;
+  cursor:pointer;
+}
+.nav button.primary{
+  color:#061018;
+  background:linear-gradient(135deg, var(--lime), var(--cyan));
+  border-color:transparent;
+}
+.nav-status{
+  padding:10px 14px;
+  border-radius:14px;
+  background:rgba(8,18,34,0.88);
+  border:1px solid var(--line);
+  color:var(--muted);
+  font-size:13px;
+}
+.hint{
+  position:fixed;
+  left:26px;
+  bottom:28px;
+  z-index:5;
+  color:var(--muted);
+  font-size:13px;
+}
+@media (max-width: 980px){
+  body{overflow:auto}
+  .deck{height:auto; min-height:100vh}
+  .slide{position:relative; display:flex; min-height:100vh; padding:20px 16px 88px}
+  .slide:not(.active){display:none}
+  .frame::before{inset:20px 16px 88px}
+  .hero-layout,.two-col,.metrics,.router-grid{grid-template-columns:1fr}
+  .title-xl{font-size:46px}
+  .title-lg{font-size:34px}
+  .lead{font-size:18px}
+  .list-item strong{font-size:20px}
+  .closing-cta{flex-direction:column}
+  .qr-copy{text-align:center}
+}
+</style>
+</head>
+<body>
+<div class="deck">
+  <section class="slide active">
+    <div class="frame">
+      <div class="slide-head">
+        <div class="brand">
+          <div class="brand-badge">01</div>
+          <div class="brand-copy">
+            <strong>个人介绍</strong>
+            <span>Founder background</span>
+          </div>
+        </div>
+        <div class="slide-no">01 / 07</div>
+      </div>
+      <div class="content two-col">
+        <div class="card card-strong">
+          <div class="eyebrow">About Me</div>
+          <h2 class="title-lg">二十多年一线研发积累，沉淀成今天这款产品</h2>
+          <p class="lead muted">龙虾路由器不是一个临时拼出来的 Demo，它背后是我在网络、系统与工程落地上的长期积累，也是我持续做开源、持续从 0 到 1 的结果。</p>
+        </div>
+        <div class="stack">
+          <div class="list-item">
+            <strong>教育背景</strong>
+            <span>本科毕业于兰州大学，研究生毕业于中国气象科学研究院。</span>
+          </div>
+          <div class="list-item">
+            <strong>研发经验</strong>
+            <span>拥有 20 多年一线研发经验，长期专注复杂系统建设与落地。</span>
+          </div>
+          <div class="list-item">
+            <strong>个人特点</strong>
+            <span>擅长从 0 到 1 推动产品成型，是长期的开源爱好者，持续维护自己的开源项目十余年。</span>
+          </div>
+          <div class="list-item">
+            <strong>行业积累</strong>
+            <span>在细分领域具有广泛影响力，而龙虾路由器正是我二十多年行业理解和工程经验的一次集中体现。</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="slide">
+    <div class="frame">
+      <div class="slide-head">
+        <div class="brand">
+          <div class="brand-badge">AI</div>
+          <div class="brand-copy">
+            <strong>龙虾路由器</strong>
+            <span>OpenClaw 驱动的 AI Native 网络产品</span>
+          </div>
+        </div>
+        <div class="slide-no">02 / 07</div>
+      </div>
+      <div class="content hero-layout">
+        <div>
+          <div class="eyebrow">Hackathon Pitch</div>
+          <h1 class="title-xl">把复杂网络<br>变成一句话</h1>
+          <p class="lead">龙虾路由器想解决的不是“功能不够”，而是 <strong>网络太难用</strong>。我们把配置、诊断、组网这些专家能力，变成普通用户也能直接调用的 AI 能力。</p>
+        </div>
+        <div class="card photo-card">
+          <div class="product-photo-wrap">
+            <img class="product-photo" src="openclaw-router.png" alt="龙虾路由器实物照片">
+            <div class="photo-caption">Product Shot · OpenClaw Router</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="slide">
+    <div class="frame">
+      <div class="slide-head">
+        <div class="brand">
+          <div class="brand-badge">03</div>
+          <div class="brand-copy">
+            <strong>问题定义</strong>
+            <span>Why now</span>
+          </div>
+        </div>
+        <div class="slide-no">03 / 07</div>
+      </div>
+      <div class="content">
+        <div>
+          <h2 class="title-lg">为什么网络能力一直没有真正普惠？</h2>
+          <p class="lead muted">因为大部分核心操作都建立在专业知识之上，普通用户听得懂需求，却做不出结果。</p>
+        </div>
+        <div class="big-points">
+          <div class="big-point"><strong>VPN 组网</strong> 很强，但配置成本高，普通用户难以成功。</div>
+          <div class="big-point"><strong>网络故障</strong> 天天发生，但定位和排障高度依赖经验。</div>
+          <div class="big-point"><strong>商业 WiFi</strong> 需求明确，但 Portal 页面和接入策略部署复杂。</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="slide">
+    <div class="frame">
+      <div class="slide-head">
+        <div class="brand">
+          <div class="brand-badge">04</div>
+          <div class="brand-copy">
+            <strong>核心方案</strong>
+            <span>What we built</span>
+          </div>
+        </div>
+        <div class="slide-no">04 / 07</div>
+      </div>
+      <div class="content two-col">
+        <div class="card card-strong">
+          <div class="eyebrow">Solution</div>
+          <h2 class="title-lg">从“手动配置设备”<br>升级为“AI 理解目标并执行”</h2>
+          <p class="lead muted">用户不再面对一堆设置项，而是直接说出目标。系统把目标拆解为网络任务，自动生成配置、执行动作并反馈结果。</p>
+        </div>
+        <div class="stack">
+          <div class="list-item">
+            <strong>一键 VPN 组网</strong>
+            <span>降低远程办公和异地互联门槛。</span>
+          </div>
+          <div class="list-item">
+            <strong>AI 网络诊断</strong>
+            <span>把“网慢了”变成可解释、可修复的问题。</span>
+          </div>
+          <div class="list-item">
+            <strong>Portal 自动生成</strong>
+            <span>快速交付门店 WiFi 页面与接入体验。</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="slide">
+    <div class="frame">
+      <div class="slide-head">
+        <div class="brand">
+          <div class="brand-badge">05</div>
+          <div class="brand-copy">
+            <strong>比赛亮点</strong>
+            <span>Why it matters</span>
+          </div>
+        </div>
+        <div class="slide-no">05 / 07</div>
+      </div>
+      <div class="content">
+        <div>
+          <h2 class="title-lg">这不是给路由器加 AI，<br>而是用 AI 重构网络使用体验</h2>
+        </div>
+        <div class="metrics">
+          <div class="card metric">
+            <strong>AI Native</strong>
+            <span>不是在原有后台上叠功能，而是让 AI 成为第一入口。</span>
+          </div>
+          <div class="card metric">
+            <strong>可落地</strong>
+            <span>家庭、远程办公、商业 WiFi 三类场景都能直接演示。</span>
+          </div>
+          <div class="card metric">
+            <strong>可扩展</strong>
+            <span>未来可以继续接入更多设备能力、策略能力和运营能力。</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="slide">
+    <div class="frame">
+      <div class="slide-head">
+        <div class="brand">
+          <div class="brand-badge">06</div>
+          <div class="brand-copy">
+            <strong>落地场景</strong>
+            <span>Use cases</span>
+          </div>
+        </div>
+        <div class="slide-no">06 / 07</div>
+      </div>
+      <div class="content two-col">
+        <div class="card">
+          <div class="eyebrow">家庭用户</div>
+          <h2 class="title-lg">不会配网，<br>也能用上专业能力</h2>
+          <p class="lead muted">智能优化家庭网络、管理设备、实现远程访问，让普通用户第一次真正“用懂”路由器。</p>
+        </div>
+        <div class="stack">
+          <div class="list-item">
+            <strong>企业远程办公</strong>
+            <span>快速搭建安全内网，支持异地协作和资源访问。</span>
+          </div>
+          <div class="list-item">
+            <strong>商业 WiFi</strong>
+            <span>让门店同时拥有连接能力、品牌展示和营销入口。</span>
+          </div>
+          <div class="list-item">
+            <strong>后续空间</strong>
+            <span>从单台设备延伸到智能组网平台与网络运营系统。</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="slide">
+    <div class="frame">
+      <div class="slide-head">
+        <div class="brand">
+          <div class="brand-badge">07</div>
+          <div class="brand-copy">
+            <strong>结尾页</strong>
+            <span>Closing</span>
+          </div>
+        </div>
+        <div class="slide-no">07 / 07</div>
+      </div>
+      <div class="content center">
+        <div class="closing">
+          <div class="eyebrow">Final Message</div>
+          <h2 class="title-lg">我们不是在做一个更复杂的路由器</h2>
+          <p>我们在做的是一个更简单的网络未来。让过去只有专家才能完成的配置和排障，变成每个人都可以直接调用的能力。</p>
+          <div class="quote">“让网络自己变聪明。”</div>
+          <div class="closing-cta">
+            <div class="qr-card">
+              <img src="qrcode.jpg" alt="龙虾微信群二维码">
+            </div>
+            <div class="qr-copy">
+              <strong>扫码加入龙虾微信群</strong>
+              <span>欢迎交流产品、网络 AI 与 OpenClaw 生态。演示结束后，也可以直接扫码继续沟通。</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <div class="hint">键盘方向键 / 空格键可翻页</div>
+  <div class="nav">
+    <button type="button" onclick="prevSlide()">上一页</button>
+    <div class="nav-status" id="navStatus">1 / 7</div>
+    <button type="button" class="primary" onclick="nextSlide()">下一页</button>
+  </div>
+</div>
+
+<script>
+const slides = Array.from(document.querySelectorAll('.slide'));
+const navStatus = document.getElementById('navStatus');
+let current = 0;
+
+function renderSlide(index){
+  current = Math.max(0, Math.min(index, slides.length - 1));
+  slides.forEach((slide, i) => {
+    slide.classList.toggle('active', i === current);
+  });
+  navStatus.textContent = `${current + 1} / ${slides.length}`;
+}
+
+function nextSlide(){
+  renderSlide(current + 1);
+}
+
+function prevSlide(){
+  renderSlide(current - 1);
+}
+
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'ArrowRight' || event.key === ' ' || event.key === 'PageDown') {
+    event.preventDefault();
+    nextSlide();
+  }
+  if (event.key === 'ArrowLeft' || event.key === 'PageUp') {
+    event.preventDefault();
+    prevSlide();
+  }
+});
+
+renderSlide(0);
+</script>
+</body>
+</html>
