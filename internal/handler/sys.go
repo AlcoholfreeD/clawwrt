@@ -3,6 +3,7 @@ package handler
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"strings"
 	"time"
 
@@ -12,6 +13,29 @@ import (
 
 func (d *Dispatcher) handleGetSysInfo(req json.RawMessage) (interface{}, error) {
 	return sysutil.CollectSysInfo(d.start), nil
+}
+
+func (d *Dispatcher) handleGetNetworkInterfaces(req json.RawMessage) (interface{}, error) {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil, err
+	}
+	res := []map[string]interface{}{}
+	for _, i := range ifaces {
+		addrs, _ := i.Addrs()
+		ips := []string{}
+		for _, addr := range addrs {
+			ips = append(ips, addr.String())
+		}
+		res = append(res, map[string]interface{}{
+			"name":      i.Name,
+			"mtu":       i.MTU,
+			"hwaddr":    i.HardwareAddr.String(),
+			"flags":     i.Flags.String(),
+			"addresses": ips,
+		})
+	}
+	return res, nil
 }
 
 func (d *Dispatcher) getSelectedAuthServer() string {

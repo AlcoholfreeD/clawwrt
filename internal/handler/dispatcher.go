@@ -130,6 +130,9 @@ func (d *Dispatcher) registerRoutes() {
 	d.routes["get_speedtest_servers"] = d.handleGetSpeedtestServers
 	d.routes["speedtest"] = d.handleRunSpeedtest
 
+	// P2: Network
+	d.routes["get_network_interfaces"] = d.handleGetNetworkInterfaces
+
 	// P2: Auth (wdctlx required)
 	d.routes["gateway_heartbeat"] = d.handleGatewayHeartbeat
 	d.routes["kickoff"] = d.handleKickoff
