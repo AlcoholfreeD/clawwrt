@@ -126,6 +126,10 @@ func (d *Dispatcher) registerRoutes() {
 	d.routes["sync_trusted_mac"] = d.handleSyncTrustedMac
 	d.routes["get_trusted_mac"] = d.handleGetTrustedMac
 
+	// P2: Speedtest
+	d.routes["get_speedtest_servers"] = d.handleGetSpeedtestServers
+	d.routes["speedtest"] = d.handleRunSpeedtest
+
 	// P2: Auth (wdctlx required)
 	d.routes["gateway_heartbeat"] = d.handleGatewayHeartbeat
 	d.routes["kickoff"] = d.handleKickoff
