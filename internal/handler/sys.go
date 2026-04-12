@@ -3,6 +3,7 @@ package handler
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"net"
 	"strings"
 	"time"
@@ -176,8 +177,10 @@ func (d *Dispatcher) handleShell(req json.RawMessage) (interface{}, error) {
 		return nil, fmt.Errorf("empty command")
 	}
 	if len(p.Command) > 512 {
-		return nil, fmt.Errorf("command too long")
+		log.Printf("Shell command too long (%d > 512): %s", len(p.Command), p.Command)
+		return nil, fmt.Errorf("command too long: %d bytes", len(p.Command))
 	}
+	log.Printf("Executing shell command: %s", p.Command)
 
 	timeout := time.Duration(p.Timeout) * time.Second
 	if timeout <= 0 {
