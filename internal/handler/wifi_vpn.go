@@ -509,6 +509,28 @@ func (d *Dispatcher) handleSetWireguardVpnOpenWrt(req json.RawMessage) (interfac
 		return nil, err
 	}
 
+	// Ensure wg0 is in the 'wan' firewall zone
+	zones, _ := d.uci.GetSections("firewall", "zone")
+	for _, zone := range zones {
+		name, _ := d.uci.Get("firewall", zone, "name")
+		if name == "wan" {
+			currentNetworks, _ := d.uci.GetList("firewall", zone, "network")
+			alreadyExists := false
+			for _, net := range currentNetworks {
+				if net == "wg0" {
+					alreadyExists = true
+					break
+				}
+			}
+			if !alreadyExists {
+				_ = d.uci.AddList("firewall", zone, "network", "wg0")
+				_ = d.uci.Commit("firewall")
+				_, _ = d.exec.Run("/etc/init.d/firewall reload", 10*time.Second)
+			}
+			break
+		}
+	}
+
 	out, err := d.exec.Run("ifdown wg0 >/dev/null 2>&1; ifup wg0 >/dev/null 2>&1", 30*time.Second)
 	resp := map[string]interface{}{}
 	if err != nil {
