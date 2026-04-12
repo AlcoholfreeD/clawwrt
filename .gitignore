@@ -33,3 +33,4 @@ go.work.sum
 bin/clawwrt-arm64
 bin/clawwrt-x86
 bin/clawwrt-cli-arm64
+bin/clawwrt-cli-x86

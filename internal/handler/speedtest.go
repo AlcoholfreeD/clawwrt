@@ -84,8 +84,8 @@ func (d *Dispatcher) handleRunSpeedtest(req json.RawMessage) (interface{}, error
 		"server_name": s.Name,
 		"sponsor":     s.Sponsor,
 		"latency":     s.Latency.String(),
-		"download":    s.DLSpeed, // Speed in Megabits per second
-		"upload":      s.ULSpeed, // Speed in Megabits per second
+		"download":    s.DLSpeed.Mbps(),
+		"upload":      s.ULSpeed.Mbps(),
 		"unit":        "Mbps",
 	}, nil
 }
