@@ -8,12 +8,15 @@ build: build-x86
 
 build-mipsel:
 	GOOS=linux GOARCH=mipsle GOMIPS=softfloat go build -ldflags="$(LDFLAGS)" -o bin/clawwrt-mipsel ./cmd/clawwrt/
+	GOOS=linux GOARCH=mipsle GOMIPS=softfloat go build -ldflags="$(LDFLAGS)" -o bin/clawwrt-cli-mipsel ./cmd/clawwrt-cli/
 
 build-arm64:
 	GOOS=linux GOARCH=arm64 go build -ldflags="$(LDFLAGS)" -o bin/clawwrt-arm64 ./cmd/clawwrt/
+	GOOS=linux GOARCH=arm64 go build -ldflags="$(LDFLAGS)" -o bin/clawwrt-cli-arm64 ./cmd/clawwrt-cli/
 
 build-x86:
 	GOOS=linux GOARCH=amd64 go build -ldflags="$(LDFLAGS)" -o bin/clawwrt-x86 ./cmd/clawwrt/
+	GOOS=linux GOARCH=amd64 go build -ldflags="$(LDFLAGS)" -o bin/clawwrt-cli-x86 ./cmd/clawwrt-cli/
 
 clean:
 	rm -rf bin/
