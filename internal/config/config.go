@@ -19,6 +19,7 @@ type Config struct {
 	HeartbeatInterval int
 	LogLevel          string
 	Daemon            bool
+	ShowVersion       bool
 }
 
 func New() *Config {
@@ -30,6 +31,7 @@ func New() *Config {
 		Protocol:          "websocket",
 		HeartbeatInterval: 60,
 		LogLevel:          "info",
+		ShowVersion:       false,
 	}
 }
 
@@ -104,6 +106,8 @@ func (c *Config) loadFromFlags() {
 		hbInterval = flag.Int("hb", c.HeartbeatInterval, "Heartbeat Interval")
 		logLevel   = flag.String("l", c.LogLevel, "Log Level")
 		daemon     = flag.Bool("d", c.Daemon, "Run as daemon")
+		version    = flag.Bool("v", false, "Show version")
+		versionL   = flag.Bool("version", false, "Show version")
 	)
 
 	if !flag.Parsed() {
@@ -120,6 +124,7 @@ func (c *Config) loadFromFlags() {
 	c.HeartbeatInterval = *hbInterval
 	c.LogLevel = *logLevel
 	c.Daemon = *daemon
+	c.ShowVersion = *version || *versionL
 }
 
 func getDeviceID() string {

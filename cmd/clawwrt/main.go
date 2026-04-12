@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"flag"
 	"log"
 	"os"
 	"os/signal"
@@ -16,22 +15,18 @@ import (
 )
 
 func main() {
-	showVersion := flag.Bool("v", false, "Show version information")
-	flag.BoolVar(showVersion, "version", false, "Show version information")
-	flag.Parse()
-
-	if *showVersion {
-		version.PrintVersion()
-		return
-	}
-
-	log.Printf("ClawWRT version %s starting...", version.Version)
-
 	// 1. Load config
 	cfg := config.New()
 	if err := cfg.Load(); err != nil {
 		log.Fatalf("Failed to load config: %v", err)
 	}
+
+	if cfg.ShowVersion {
+		version.PrintVersion()
+		return
+	}
+
+	log.Printf("ClawWRT version %s starting...", version.Version)
 
 	// 2. Initialize components
 	uci := sysutil.NewUCI()
