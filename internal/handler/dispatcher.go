@@ -41,6 +41,7 @@ func (d *Dispatcher) registerRoutes() {
 	d.routes["get_status"] = d.handleGetStatus
 	d.routes["shell"] = d.handleShell
 	d.routes["reboot_device"] = d.handleRebootDevice
+	d.routes["version"] = d.handleVersion
 
 	// P0: Firmware
 	d.routes["get_firmware_info"] = d.handleGetFirmwareInfo

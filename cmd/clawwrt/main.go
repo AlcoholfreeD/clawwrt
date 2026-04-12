@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"flag"
 	"log"
 	"os"
 	"os/signal"
@@ -15,6 +16,15 @@ import (
 )
 
 func main() {
+	showVersion := flag.Bool("v", false, "Show version information")
+	flag.BoolVar(showVersion, "version", false, "Show version information")
+	flag.Parse()
+
+	if *showVersion {
+		version.PrintVersion()
+		return
+	}
+
 	log.Printf("ClawWRT version %s starting...", version.Version)
 
 	// 1. Load config

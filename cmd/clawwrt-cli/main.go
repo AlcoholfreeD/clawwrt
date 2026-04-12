@@ -6,9 +6,15 @@ import (
 
 	"github.com/liudf0716/clawwrt/internal/handler"
 	"github.com/liudf0716/clawwrt/internal/sysutil"
+	"github.com/liudf0716/clawwrt/internal/version"
 )
 
 func main() {
+	if len(os.Args) >= 2 && (os.Args[1] == "-v" || os.Args[1] == "--version" || os.Args[1] == "-version") {
+		version.PrintVersion()
+		return
+	}
+
 	if len(os.Args) < 2 {
 		fmt.Printf("Usage: %s <operation> [json_payload]\n", os.Args[0])
 		fmt.Println("\nAvailable operations (partial list):")

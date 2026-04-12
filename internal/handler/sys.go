@@ -202,6 +202,14 @@ func (d *Dispatcher) handleShell(req json.RawMessage) (interface{}, error) {
 	return response, nil
 }
 
+func (d *Dispatcher) handleVersion(req json.RawMessage) (interface{}, error) {
+	return map[string]interface{}{
+		"version":    version.Version,
+		"git_commit": version.GitCommit,
+		"build_time": version.BuildTime,
+	}, nil
+}
+
 func (d *Dispatcher) handleRebootDevice(req json.RawMessage) (interface{}, error) {
 	go func() {
 		time.Sleep(1 * time.Second)
