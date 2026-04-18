@@ -12,23 +12,27 @@ import (
 
 type HandlerFunc func(req json.RawMessage) (interface{}, error)
 
-type Dispatcher struct {
-	routes  map[string]HandlerFunc
-	uci     *sysutil.UCI
-	exec    *sysutil.Executor
-	wdctlx  *sysutil.WdctlxClient
-	distro  *sysutil.DistroInfo
-	start   time.Time
+type CommandRunner interface {
+	Run(command string, timeout time.Duration) (string, error)
 }
 
-func NewDispatcher(uci *sysutil.UCI, exec *sysutil.Executor, wdctlx *sysutil.WdctlxClient) *Dispatcher {
+type Dispatcher struct {
+	routes map[string]HandlerFunc
+	uci    *sysutil.UCI
+	exec   CommandRunner
+	wdctlx *sysutil.WdctlxClient
+	distro *sysutil.DistroInfo
+	start  time.Time
+}
+
+func NewDispatcher(uci *sysutil.UCI, exec CommandRunner, wdctlx *sysutil.WdctlxClient) *Dispatcher {
 	d := &Dispatcher{
-		routes:  make(map[string]HandlerFunc),
-		uci:     uci,
-		exec:    exec,
-		wdctlx:  wdctlx,
-		distro:  sysutil.DetectDistro(),
-		start:   time.Now(),
+		routes: make(map[string]HandlerFunc),
+		uci:    uci,
+		exec:   exec,
+		wdctlx: wdctlx,
+		distro: sysutil.DetectDistro(),
+		start:  time.Now(),
 	}
 
 	d.registerRoutes()
@@ -83,6 +87,7 @@ func (d *Dispatcher) registerRoutes() {
 	d.routes["set_ipsec_vpn"] = d.handleSetIpsecVpn
 	d.routes["get_ipsec_vpn_status"] = d.handleGetIpsecVpnStatus
 	d.routes["get_vpn_routes"] = d.handleGetVpnRoutes
+	d.routes["set_vpn_domain_routes"] = d.handleSetVpnDomainRoutes
 	d.routes["set_vpn_routes"] = d.handleSetVpnRoutes
 	d.routes["delete_vpn_routes"] = d.handleDeleteVpnRoutes
 
@@ -136,11 +141,11 @@ func (d *Dispatcher) registerRoutes() {
 
 	// P2: Auth (wdctlx required)
 	d.routes["gateway_heartbeat"] = d.handleGatewayHeartbeat
-	d.routes["kickoff"] = d.handleKickoff
+	d.routes["kickoff_client"] = d.handleKickoffClient
 	d.routes["get_clients"] = d.handleGetClients
 	d.routes["get_client_info"] = d.handleGetClientInfo
-	d.routes["auth"] = d.handleAuth
-	d.routes["tmp_pass"] = d.handleTmpPass
+	d.routes["auth_client"] = d.handleAuthClient
+	d.routes["tmp_pass_client"] = d.handleTmpPassClient
 }
 
 func (d *Dispatcher) Dispatch(op, reqID string, raw json.RawMessage) ([]byte, error) {

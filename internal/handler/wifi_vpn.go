@@ -3,9 +3,13 @@ package handler
 import (
 	"encoding/json"
 	"fmt"
+	"net"
+	"sort"
 	"strings"
 	"time"
 )
+
+var lookupDomainIPs = net.LookupIP
 
 func (d *Dispatcher) handleGetWifiInfo(req json.RawMessage) (interface{}, error) {
 	devices, _ := d.uci.GetSections("wireless", "wifi-device")
@@ -766,6 +770,89 @@ func (d *Dispatcher) handleSetVpnRoutes(req json.RawMessage) (interface{}, error
 		"mode":      mode,
 		"added":     added,
 		"failed":    failed,
+	}, nil
+}
+
+func (d *Dispatcher) handleSetVpnDomainRoutes(req json.RawMessage) (interface{}, error) {
+	var payload struct {
+		Data struct {
+			Interface string   `json:"interface"`
+			Domains   []string `json:"domains"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(req, &payload); err != nil {
+		return nil, err
+	}
+
+	iface := strings.TrimSpace(payload.Data.Interface)
+	if iface == "" {
+		iface = "wg0"
+	}
+
+	domains := make([]string, 0, len(payload.Data.Domains))
+	seenDomains := make(map[string]struct{}, len(payload.Data.Domains))
+	for _, domain := range payload.Data.Domains {
+		domain = strings.TrimSpace(domain)
+		if domain == "" {
+			continue
+		}
+		key := strings.ToLower(domain)
+		if _, ok := seenDomains[key]; ok {
+			continue
+		}
+		seenDomains[key] = struct{}{}
+		domains = append(domains, domain)
+	}
+	if len(domains) == 0 {
+		return nil, fmt.Errorf("missing domains")
+	}
+
+	resolvedRoutes := make([]string, 0)
+	seenRoutes := make(map[string]struct{})
+	failedDomains := make([]string, 0)
+
+	for _, domain := range domains {
+		ips, err := lookupDomainIPs(domain)
+		if err != nil {
+			failedDomains = append(failedDomains, domain)
+			continue
+		}
+
+		addedForDomain := 0
+		for _, ip := range ips {
+			ipv4 := ip.To4()
+			if ipv4 == nil {
+				continue
+			}
+			route := ipv4.String() + "/32"
+			if _, ok := seenRoutes[route]; ok {
+				continue
+			}
+			if _, err := d.exec.Run(fmt.Sprintf("ip route replace %s dev %s proto static", route, iface), 10*time.Second); err != nil {
+				continue
+			}
+			seenRoutes[route] = struct{}{}
+			resolvedRoutes = append(resolvedRoutes, route)
+			addedForDomain++
+		}
+
+		if addedForDomain == 0 {
+			failedDomains = append(failedDomains, domain)
+		}
+	}
+
+	sort.Strings(resolvedRoutes)
+	if len(resolvedRoutes) == 0 {
+		return nil, fmt.Errorf("no IPv4 addresses resolved from domains")
+	}
+
+	return map[string]interface{}{
+		"interface":       iface,
+		"domains":         domains,
+		"resolved_routes": resolvedRoutes,
+		"added":           len(resolvedRoutes),
+		"failed":          len(failedDomains),
+		"failed_domains":  failedDomains,
 	}, nil
 }
 

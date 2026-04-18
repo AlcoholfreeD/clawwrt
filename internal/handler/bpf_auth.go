@@ -212,33 +212,7 @@ func (d *Dispatcher) handleGatewayHeartbeat(req json.RawMessage) (interface{}, e
 }
 
 func (d *Dispatcher) handleKickoff(req json.RawMessage) (interface{}, error) {
-	var p struct {
-		Target    string `json:"target"` // client_ip or client_mac
-		ClientIP  string `json:"client_ip"`
-		ClientMAC string `json:"client_mac"`
-	}
-	if err := json.Unmarshal(req, &p); err != nil {
-		return nil, err
-	}
-
-	target := p.Target
-	if target == "" {
-		if p.ClientMAC != "" {
-			target = p.ClientMAC
-		} else {
-			target = p.ClientIP
-		}
-	}
-
-	if target == "" {
-		return nil, fmt.Errorf("missing target")
-	}
-
-	if !d.wdctlx.IsAvailable() {
-		return nil, fmt.Errorf("wdctlx not available")
-	}
-	res, err := d.wdctlx.Send(fmt.Sprintf("reset %s", target))
-	return res, err
+	return d.handleKickoffClient(req)
 }
 
 func (d *Dispatcher) handleGetClients(req json.RawMessage) (interface{}, error) {
@@ -270,6 +244,14 @@ func (d *Dispatcher) handleGetClientInfo(req json.RawMessage) (interface{}, erro
 }
 
 func (d *Dispatcher) handleAuth(req json.RawMessage) (interface{}, error) {
+	return d.handleAuthClient(req)
+}
+
+func (d *Dispatcher) handleTmpPass(req json.RawMessage) (interface{}, error) {
+	return d.handleTmpPassClient(req)
+}
+
+func (d *Dispatcher) handleAuthClient(req json.RawMessage) (interface{}, error) {
 	var p struct {
 		ClientIP  string `json:"client_ip"`
 		ClientMAC string `json:"client_mac"`
@@ -278,17 +260,67 @@ func (d *Dispatcher) handleAuth(req json.RawMessage) (interface{}, error) {
 	if err := json.Unmarshal(req, &p); err != nil {
 		return nil, err
 	}
-
+	if p.ClientIP == "" || p.ClientMAC == "" {
+		return nil, fmt.Errorf("missing client_ip or client_mac")
+	}
 	if !d.wdctlx.IsAvailable() {
 		return nil, fmt.Errorf("wdctlx not available")
 	}
-	// Syntax: auth <mac> <ip> <token>
-	cmd := fmt.Sprintf("auth %s %s %s", p.ClientMAC, p.ClientIP, p.Token)
-	res, err := d.wdctlx.Send(cmd)
-	return res, err
+	payload, err := json.Marshal(map[string]string{
+		"ip":  p.ClientIP,
+		"mac": p.ClientMAC,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out, err := d.wdctlx.Send(fmt.Sprintf("add_auth_client %s", string(payload)))
+	if err != nil {
+		return nil, err
+	}
+	return map[string]string{
+		"command":    "add_auth_client",
+		"output":     out,
+		"client_ip":  p.ClientIP,
+		"client_mac": p.ClientMAC,
+	}, nil
 }
 
-func (d *Dispatcher) handleTmpPass(req json.RawMessage) (interface{}, error) {
+func (d *Dispatcher) handleKickoffClient(req json.RawMessage) (interface{}, error) {
+	var p struct {
+		Target    string `json:"target"`
+		ClientIP  string `json:"client_ip"`
+		ClientMAC string `json:"client_mac"`
+	}
+	if err := json.Unmarshal(req, &p); err != nil {
+		return nil, err
+	}
+
+	target := p.Target
+	if target == "" {
+		if p.ClientMAC != "" {
+			target = p.ClientMAC
+		} else {
+			target = p.ClientIP
+		}
+	}
+	if target == "" {
+		return nil, fmt.Errorf("missing target")
+	}
+	if !d.wdctlx.IsAvailable() {
+		return nil, fmt.Errorf("wdctlx not available")
+	}
+	out, err := d.wdctlx.Send(fmt.Sprintf("reset %s", target))
+	if err != nil {
+		return nil, err
+	}
+	return map[string]string{
+		"command": "reset",
+		"output":  out,
+		"target":  target,
+	}, nil
+}
+
+func (d *Dispatcher) handleTmpPassClient(req json.RawMessage) (interface{}, error) {
 	var p struct {
 		ClientMAC string `json:"client_mac"`
 		Timeout   int    `json:"timeout"`
@@ -296,15 +328,35 @@ func (d *Dispatcher) handleTmpPass(req json.RawMessage) (interface{}, error) {
 	if err := json.Unmarshal(req, &p); err != nil {
 		return nil, err
 	}
-
+	if p.ClientMAC == "" {
+		return nil, fmt.Errorf("missing client_mac")
+	}
 	if !d.wdctlx.IsAvailable() {
 		return nil, fmt.Errorf("wdctlx not available")
 	}
-	// Use bypass command if available, or just auth with long timeout
 	timeout := p.Timeout
 	if timeout <= 0 {
-		timeout = 300 // 5 minutes default
+		timeout = 300
 	}
-	res, err := d.wdctlx.Send(fmt.Sprintf("bypass %s %d", p.ClientMAC, timeout))
-	return res, err
+	payload, err := json.Marshal(map[string]interface{}{
+		"user": []map[string]string{{
+			"serial": fmt.Sprintf("clawwrt-%d", time.Now().UnixNano()),
+			"time":   fmt.Sprintf("%d", timeout),
+			"mac":    p.ClientMAC,
+			"nat":    "0",
+		}},
+	})
+	if err != nil {
+		return nil, err
+	}
+	out, err := d.wdctlx.Send(fmt.Sprintf("user_auth %s", string(payload)))
+	if err != nil {
+		return nil, err
+	}
+	return map[string]string{
+		"command":    "user_auth",
+		"output":     out,
+		"client_mac": p.ClientMAC,
+		"timeout":    fmt.Sprintf("%d", timeout),
+	}, nil
 }
