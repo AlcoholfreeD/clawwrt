@@ -141,7 +141,7 @@ func (d *Dispatcher) registerRoutes() {
 
 	// P2: Auth (wdctlx required)
 	d.routes["gateway_heartbeat"] = d.handleGatewayHeartbeat
-	d.routes["kickoff_client"] = d.handleKickoffClient
+	d.routes["kickoff"] = d.handleKickoff
 	d.routes["get_clients"] = d.handleGetClients
 	d.routes["get_client_info"] = d.handleGetClientInfo
 	d.routes["auth_client"] = d.handleAuthClient
