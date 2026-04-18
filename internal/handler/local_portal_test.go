@@ -1,50 +1,43 @@
 package handler
 
 import (
-	"encoding/json"
 	"testing"
 
 	"github.com/liudf0716/clawwrt/internal/sysutil"
 )
 
-func TestParseLocalPortalRequest(t *testing.T) {
+func TestResolveLocalPortalURL(t *testing.T) {
 	tests := []struct {
-		name    string
-		req     string
-		want    string
-		wantErr bool
+		name   string
+		config map[string]string
+		want   string
 	}{
 		{
-			name: "portal field",
-			req:  `{"portal":"http://portal.example.com"}`,
-			want: "http://portal.example.com",
+			name: "uses https when ssl enabled",
+			config: map[string]string{
+				"server_addr": "portal.example.com",
+				"server_port": "8443",
+				"use_ssl":     "1",
+			},
+			want: "https://portal.example.com:8443/page.html",
 		},
 		{
-			name: "local_portal field",
-			req:  `{"local_portal":"http://portal.example.com/path"}`,
-			want: "http://portal.example.com/path",
-		},
-		{
-			name:    "missing portal",
-			req:     `{}`,
-			wantErr: true,
+			name:   "falls back to defaults when config is empty",
+			config: map[string]string{},
+			want:   "http://127.0.0.1:8001/page.html",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := parseLocalPortalRequest(json.RawMessage(tt.req))
-			if tt.wantErr {
-				if err == nil {
-					t.Fatalf("expected error, got nil")
+			got := resolveLocalPortalURL(func(_ string, _ string, option string) (string, error) {
+				if value, ok := tt.config[option]; ok {
+					return value, nil
 				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("parseLocalPortalRequest returned error: %v", err)
-			}
+				return "", nil
+			})
 			if got != tt.want {
-				t.Fatalf("unexpected portal: got %q want %q", got, tt.want)
+				t.Fatalf("unexpected portal URL: got %q want %q", got, tt.want)
 			}
 		})
 	}

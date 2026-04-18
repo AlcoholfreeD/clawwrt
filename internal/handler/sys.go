@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"strconv"
 	"strings"
 	"time"
 
@@ -396,33 +397,39 @@ func (d *Dispatcher) handleSetWebsocketServer(req json.RawMessage) (interface{},
 	return "ok", nil
 }
 
-func parseLocalPortalRequest(req json.RawMessage) (string, error) {
-	var p struct {
-		Portal      string `json:"portal"`
-		LocalPortal string `json:"local_portal"`
+const localPortalPageName = "page.html"
+
+func resolveLocalPortalURL(getOption func(config, section, option string) (string, error)) string {
+	serverAddr, addrErr := getOption("clawwrt", "main", "server_addr")
+	serverPort, portErr := getOption("clawwrt", "main", "server_port")
+	useSSL, sslErr := getOption("clawwrt", "main", "use_ssl")
+
+	addr := valueOrDefault(serverAddr, addrErr, "127.0.0.1")
+	port := atoiDefault(serverPort, 8001)
+	if portErr != nil || strings.TrimSpace(serverPort) == "" || port <= 0 {
+		port = 8001
 	}
-	if err := json.Unmarshal(req, &p); err != nil {
-		return "", err
+	if sslErr != nil {
+		useSSL = ""
 	}
 
-	portal := strings.TrimSpace(p.Portal)
-	if portal == "" {
-		portal = strings.TrimSpace(p.LocalPortal)
-	}
-	if portal == "" {
-		return "", fmt.Errorf("missing portal")
+	scheme := "http"
+	if isTruthy(useSSL) {
+		scheme = "https"
 	}
 
-	return portal, nil
+	return fmt.Sprintf("%s://%s/%s", scheme, net.JoinHostPort(strings.TrimSpace(addr), strconv.Itoa(port)), localPortalPageName)
+}
+
+func (d *Dispatcher) resolveLocalPortalURL() string {
+	if d == nil || d.uci == nil {
+		return resolveLocalPortalURL(func(string, string, string) (string, error) { return "", fmt.Errorf("uci not available") })
+	}
+	return resolveLocalPortalURL(d.uci.Get)
 }
 
 func (d *Dispatcher) handleGetLocalPortal(req json.RawMessage) (interface{}, error) {
-	portal, err := d.uci.Get("wifidogx", "common", "local_portal")
-	if err != nil {
-		return map[string]interface{}{"portal": ""}, nil
-	}
-
-	return map[string]interface{}{"portal": portal}, nil
+	return map[string]interface{}{"portal": d.resolveLocalPortalURL()}, nil
 }
 
 func (d *Dispatcher) handleSetLocalPortal(req json.RawMessage) (interface{}, error) {
@@ -430,14 +437,11 @@ func (d *Dispatcher) handleSetLocalPortal(req json.RawMessage) (interface{}, err
 		return nil, fmt.Errorf("wdctlx not available")
 	}
 
-	portal, err := parseLocalPortalRequest(req)
-	if err != nil {
-		return nil, err
-	}
-
 	if !d.wdctlx.IsAvailable() {
 		return nil, fmt.Errorf("wdctlx not available")
 	}
+
+	portal := d.resolveLocalPortalURL()
 
 	out, err := d.wdctlx.Send(fmt.Sprintf("localportal %s", portal))
 	if err != nil {
