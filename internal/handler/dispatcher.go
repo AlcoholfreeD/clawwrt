@@ -57,6 +57,8 @@ func (d *Dispatcher) registerRoutes() {
 	d.routes["update_device_info"] = d.handleUpdateDeviceInfo
 	d.routes["set_auth_server"] = d.handleSetAuthServer
 	d.routes["get_auth_server"] = d.handleGetAuthServer
+	d.routes["set_local_portal"] = d.handleSetLocalPortal
+	d.routes["get_local_portal"] = d.handleGetLocalPortal
 	d.routes["set_mqtt_server"] = d.handleSetMqttServer
 	d.routes["get_mqtt_server"] = d.handleGetMqttServer
 	d.routes["set_websocket_server"] = d.handleSetWebsocketServer

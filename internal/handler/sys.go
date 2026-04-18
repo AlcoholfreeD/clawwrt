@@ -395,3 +395,63 @@ func (d *Dispatcher) handleSetWebsocketServer(req json.RawMessage) (interface{},
 	}
 	return "ok", nil
 }
+
+func parseLocalPortalRequest(req json.RawMessage) (string, error) {
+	var p struct {
+		Portal      string `json:"portal"`
+		LocalPortal string `json:"local_portal"`
+	}
+	if err := json.Unmarshal(req, &p); err != nil {
+		return "", err
+	}
+
+	portal := strings.TrimSpace(p.Portal)
+	if portal == "" {
+		portal = strings.TrimSpace(p.LocalPortal)
+	}
+	if portal == "" {
+		return "", fmt.Errorf("missing portal")
+	}
+
+	return portal, nil
+}
+
+func (d *Dispatcher) handleGetLocalPortal(req json.RawMessage) (interface{}, error) {
+	portal, err := d.uci.Get("wifidogx", "common", "local_portal")
+	if err != nil {
+		return map[string]interface{}{"portal": ""}, nil
+	}
+
+	return map[string]interface{}{"portal": portal}, nil
+}
+
+func (d *Dispatcher) handleSetLocalPortal(req json.RawMessage) (interface{}, error) {
+	if d.wdctlx == nil {
+		return nil, fmt.Errorf("wdctlx not available")
+	}
+
+	portal, err := parseLocalPortalRequest(req)
+	if err != nil {
+		return nil, err
+	}
+
+	if !d.wdctlx.IsAvailable() {
+		return nil, fmt.Errorf("wdctlx not available")
+	}
+
+	out, err := d.wdctlx.Send(fmt.Sprintf("localportal %s", portal))
+	if err != nil {
+		return nil, err
+	}
+
+	trimmed := strings.TrimSpace(out)
+	if strings.HasPrefix(trimmed, "Error:") {
+		return nil, fmt.Errorf(trimmed)
+	}
+
+	return map[string]string{
+		"command": "localportal",
+		"output":  trimmed,
+		"portal":  portal,
+	}, nil
+}
