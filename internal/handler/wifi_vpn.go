@@ -62,16 +62,55 @@ func (d *Dispatcher) handleGetWifiInfo(req json.RawMessage) (interface{}, error)
 
 func (d *Dispatcher) handleSetWifiInfo(req json.RawMessage) (interface{}, error) {
 	var payload struct {
-		Data map[string]map[string]interface{} `json:"data"`
+		Data json.RawMessage `json:"data"`
 	}
 	if err := json.Unmarshal(req, &payload); err != nil {
 		return nil, err
 	}
+
 	if payload.Data == nil {
 		return nil, fmt.Errorf("missing data")
 	}
 
-	for radioName, radioConfig := range payload.Data {
+	var data map[string]map[string]interface{}
+	err := json.Unmarshal(payload.Data, &data)
+
+	// If hierarchical unmarshal fails, try flat format
+	if err != nil {
+		var flatData map[string]interface{}
+		if err2 := json.Unmarshal(payload.Data, &flatData); err2 != nil {
+			return nil, fmt.Errorf("invalid wifi data format: %v", err)
+		}
+
+		ifaceName, _ := flatData["interface"].(string)
+		if ifaceName == "" {
+			ifaceName, _ = flatData["interface_name"].(string)
+		}
+
+		radioName, _ := flatData["radio"].(string)
+		if radioName == "" && ifaceName != "" {
+			radioName, _ = d.uci.Get("wireless", ifaceName, "device")
+		}
+
+		if radioName == "" {
+			radioName = "radio0"
+		}
+
+		if ifaceName != "" {
+			flatData["interface_name"] = ifaceName
+			data = map[string]map[string]interface{}{
+				radioName: {
+					"interfaces": []interface{}{flatData},
+				},
+			}
+		} else {
+			data = map[string]map[string]interface{}{
+				radioName: flatData,
+			}
+		}
+	}
+
+	for radioName, radioConfig := range data {
 		if !strings.HasPrefix(radioName, "radio") {
 			continue
 		}
