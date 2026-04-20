@@ -428,6 +428,40 @@ func (d *Dispatcher) resolveLocalPortalURL() string {
 	return resolveLocalPortalURL(d.uci.Get)
 }
 
+func (d *Dispatcher) resolveLocalPortalURLWithPage(page string) string {
+	if d == nil || d.uci == nil {
+		return resolveLocalPortalURLWithCustomPage(func(string, string, string) (string, error) { return "", fmt.Errorf("uci not available") }, page)
+	}
+	return resolveLocalPortalURLWithCustomPage(d.uci.Get, page)
+}
+
+func resolveLocalPortalURLWithCustomPage(getOption func(config, section, option string) (string, error), page string) string {
+	serverAddr, addrErr := getOption("clawwrt", "main", "server_addr")
+	serverPort, portErr := getOption("clawwrt", "main", "server_port")
+	useSSL, sslErr := getOption("clawwrt", "main", "use_ssl")
+
+	addr := valueOrDefault(serverAddr, addrErr, "127.0.0.1")
+	port := atoiDefault(serverPort, 8001)
+	if portErr != nil || strings.TrimSpace(serverPort) == "" || port <= 0 {
+		port = 8001
+	}
+	if sslErr != nil {
+		useSSL = ""
+	}
+
+	scheme := "http"
+	if isTruthy(useSSL) {
+		scheme = "https"
+	}
+
+	trimmedPage := strings.TrimSpace(page)
+	if trimmedPage == "" {
+		trimmedPage = localPortalPageName
+	}
+
+	return fmt.Sprintf("%s://%s/%s", scheme, net.JoinHostPort(strings.TrimSpace(addr), strconv.Itoa(port)), trimmedPage)
+}
+
 func (d *Dispatcher) handleGetLocalPortal(req json.RawMessage) (interface{}, error) {
 	return map[string]interface{}{"portal": d.resolveLocalPortalURL()}, nil
 }
@@ -453,9 +487,21 @@ func (d *Dispatcher) handleSetLocalPortal(req json.RawMessage) (interface{}, err
 		return nil, fmt.Errorf("wdctlx not available")
 	}
 
-	portal := d.resolveLocalPortalURL()
-	command := buildSetLocalPortalCommand(portal)
-	log.Printf("set_local_portal: resolved portal=%q command=%q", portal, command)
+	var p struct {
+		Portal string `json:"portal"`
+	}
+	if err := json.Unmarshal(req, &p); err != nil {
+		log.Printf("set_local_portal: failed to unmarshal request: %v", err)
+	}
+
+	portalURL := d.resolveLocalPortalURL()
+	if p.Portal != "" {
+		// If a specific portal name is provided, use it to override the default page.html
+		portalURL = d.resolveLocalPortalURLWithPage(p.Portal)
+	}
+
+	command := buildSetLocalPortalCommand(portalURL)
+	log.Printf("set_local_portal: resolved portal=%q command=%q", portalURL, command)
 
 	out, err := d.wdctlx.Send(command)
 	if err != nil {
@@ -473,10 +519,10 @@ func (d *Dispatcher) handleSetLocalPortal(req json.RawMessage) (interface{}, err
 		return nil, fmt.Errorf("set_local_portal failed: %s", trimmed)
 	}
 
-	log.Printf("set_local_portal: success portal=%q", portal)
+	log.Printf("set_local_portal: success portal=%q", portalURL)
 	return map[string]string{
 		"command": "set_local_portal",
 		"output":  trimmed,
-		"portal":  portal,
+		"portal":  portalURL,
 	}, nil
 }
