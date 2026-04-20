@@ -3,10 +3,30 @@ package handler
 import (
 	"encoding/json"
 	"fmt"
+	"log"
+	"strings"
 	"time"
 )
 
 // --- bpf.go ---
+
+func isValidMac(mac string) bool {
+	if len(mac) != 17 {
+		return false
+	}
+	for i, c := range mac {
+		if (i+1)%3 == 0 {
+			if c != ':' && c != '-' {
+				return false
+			}
+		} else {
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+				return false
+			}
+		}
+	}
+	return true
+}
 
 // --- bpf.go ---
 
@@ -233,10 +253,11 @@ func (d *Dispatcher) handleGetClientInfo(req json.RawMessage) (interface{}, erro
 	if err := json.Unmarshal(req, &p); err != nil {
 		return nil, err
 	}
+	mac := strings.ToLower(strings.TrimSpace(p.MAC))
 	if !d.wdctlx.IsAvailable() {
 		return nil, fmt.Errorf("wdctlx not available")
 	}
-	res, err := d.wdctlx.Send(fmt.Sprintf("apfree user_info %s", p.MAC))
+	res, err := d.wdctlx.Send(fmt.Sprintf("apfree user_info %s", mac))
 	if err != nil {
 		return nil, err
 	}
@@ -268,7 +289,7 @@ func (d *Dispatcher) handleAuthClient(req json.RawMessage) (interface{}, error) 
 	}
 	payload, err := json.Marshal(map[string]string{
 		"ip":  p.ClientIP,
-		"mac": p.ClientMAC,
+		"mac": strings.ToLower(strings.TrimSpace(p.ClientMAC)),
 	})
 	if err != nil {
 		return nil, err
@@ -286,33 +307,47 @@ func (d *Dispatcher) handleAuthClient(req json.RawMessage) (interface{}, error) 
 }
 
 func (d *Dispatcher) handleKickoffClient(req json.RawMessage) (interface{}, error) {
+	log.Printf("handleKickoffClient: request received: %s", string(req))
 	var p struct {
 		Target    string `json:"target"`
 		ClientIP  string `json:"client_ip"`
 		ClientMAC string `json:"client_mac"`
 	}
 	if err := json.Unmarshal(req, &p); err != nil {
+		log.Printf("handleKickoffClient: unmarshal failed: %v", err)
 		return nil, err
 	}
 
 	target := p.Target
 	if target == "" {
 		if p.ClientMAC != "" {
-			target = p.ClientMAC
+			target = strings.ToLower(strings.TrimSpace(p.ClientMAC))
 		} else {
 			target = p.ClientIP
 		}
+	} else if isValidMac(target) {
+		target = strings.ToLower(strings.TrimSpace(target))
 	}
+
 	if target == "" {
+		log.Printf("handleKickoffClient: missing target in request")
 		return nil, fmt.Errorf("missing target")
 	}
+
 	if !d.wdctlx.IsAvailable() {
+		log.Printf("handleKickoffClient: wdctlx not available")
 		return nil, fmt.Errorf("wdctlx not available")
 	}
-	out, err := d.wdctlx.Send(fmt.Sprintf("reset %s", target))
+
+	command := fmt.Sprintf("reset %s", target)
+	log.Printf("handleKickoffClient: sending command to wdctlx: %q", command)
+	out, err := d.wdctlx.Send(command)
 	if err != nil {
+		log.Printf("handleKickoffClient: wdctlx send failed: %v", err)
 		return nil, err
 	}
+
+	log.Printf("handleKickoffClient: wdctlx response: %q", out)
 	return map[string]string{
 		"command": "reset",
 		"output":  out,
@@ -342,7 +377,7 @@ func (d *Dispatcher) handleTmpPassClient(req json.RawMessage) (interface{}, erro
 		"user": []map[string]string{{
 			"serial": fmt.Sprintf("clawwrt-%d", time.Now().UnixNano()),
 			"time":   fmt.Sprintf("%d", timeout),
-			"mac":    p.ClientMAC,
+			"mac":    strings.ToLower(strings.TrimSpace(p.ClientMAC)),
 			"nat":    "0",
 		}},
 	})
