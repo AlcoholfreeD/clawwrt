@@ -432,29 +432,50 @@ func (d *Dispatcher) handleGetLocalPortal(req json.RawMessage) (interface{}, err
 	return map[string]interface{}{"portal": d.resolveLocalPortalURL()}, nil
 }
 
+func isWdctlxSuccessResponse(response string) bool {
+	trimmed := strings.TrimSpace(response)
+	return trimmed == "Yes" || trimmed == "OK"
+}
+
+func buildSetLocalPortalCommand(portal string) string {
+	return fmt.Sprintf("set_local_portal %s", portal)
+}
+
 func (d *Dispatcher) handleSetLocalPortal(req json.RawMessage) (interface{}, error) {
+	log.Printf("set_local_portal: request received")
 	if d.wdctlx == nil {
+		log.Printf("set_local_portal: wdctlx client is nil")
 		return nil, fmt.Errorf("wdctlx not available")
 	}
 
 	if !d.wdctlx.IsAvailable() {
+		log.Printf("set_local_portal: wdctlx socket is not available at %s", sysutil.WdctlxSock)
 		return nil, fmt.Errorf("wdctlx not available")
 	}
 
 	portal := d.resolveLocalPortalURL()
+	command := buildSetLocalPortalCommand(portal)
+	log.Printf("set_local_portal: resolved portal=%q command=%q", portal, command)
 
-	out, err := d.wdctlx.Send(fmt.Sprintf("localportal %s", portal))
+	out, err := d.wdctlx.Send(command)
 	if err != nil {
+		log.Printf("set_local_portal: wdctlx send failed command=%q err=%v", command, err)
 		return nil, err
 	}
 
 	trimmed := strings.TrimSpace(out)
-	if strings.HasPrefix(trimmed, "Error:") {
-		return nil, fmt.Errorf(trimmed)
+	log.Printf("set_local_portal: wdctlx response=%q", trimmed)
+	if !isWdctlxSuccessResponse(trimmed) {
+		log.Printf("set_local_portal: server rejected command=%q response=%q", command, trimmed)
+		if trimmed == "" {
+			return nil, fmt.Errorf("set_local_portal failed: empty wdctlx response")
+		}
+		return nil, fmt.Errorf("set_local_portal failed: %s", trimmed)
 	}
 
+	log.Printf("set_local_portal: success portal=%q", portal)
 	return map[string]string{
-		"command": "localportal",
+		"command": "set_local_portal",
 		"output":  trimmed,
 		"portal":  portal,
 	}, nil

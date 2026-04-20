@@ -53,3 +53,34 @@ func TestDispatcherRegistersLocalPortalRoutes(t *testing.T) {
 		t.Fatalf("get_local_portal route was not registered")
 	}
 }
+
+func TestWdctlxSuccessResponseClassification(t *testing.T) {
+	tests := []struct {
+		name     string
+		response string
+		want     bool
+	}{
+		{name: "accepts yes", response: "Yes", want: true},
+		{name: "accepts ok", response: "OK", want: true},
+		{name: "rejects unsupported", response: "not support", want: false},
+		{name: "rejects error", response: "Error: failed", want: false},
+		{name: "rejects empty", response: "   ", want: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := isWdctlxSuccessResponse(tt.response)
+			if got != tt.want {
+				t.Fatalf("unexpected classification for %q: got %v want %v", tt.response, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestBuildSetLocalPortalCommand(t *testing.T) {
+	got := buildSetLocalPortalCommand("http://portal.example.com/page.html")
+	want := "set_local_portal http://portal.example.com/page.html"
+	if got != want {
+		t.Fatalf("unexpected command: got %q want %q", got, want)
+	}
+}
