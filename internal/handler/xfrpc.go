@@ -1,0 +1,142 @@
+package handler
+
+import (
+	"encoding/json"
+	"fmt"
+)
+
+type XfrpcCommonConfig struct {
+	Enabled    string `json:"enabled"`
+	LogLevel   string `json:"loglevel"`
+	ServerAddr string `json:"server_addr"`
+	ServerPort string `json:"server_port"`
+	Token      string `json:"token"`
+}
+
+type XfrpcTcpServiceConfig struct {
+	Name       string `json:"name"`
+	Enabled    string `json:"enabled"`
+	LocalIp    string `json:"local_ip"`
+	LocalPort  string `json:"local_port"`
+	RemotePort string `json:"remote_port"`
+	StartTime  string `json:"start_time"`
+	EndTime    string `json:"end_time"`
+}
+
+func (d *Dispatcher) handleSetXfrpcCommon(req json.RawMessage) (interface{}, error) {
+	var cfg XfrpcCommonConfig
+	if err := json.Unmarshal(req, &cfg); err != nil {
+		return nil, err
+	}
+
+	config := "xfrpc"
+	section := "common"
+
+	// Ensure section exists (as type 'xfrpc' according to the user's example)
+	// Actually, in UCI 'config xfrpc common' means section type 'xfrpc' and name 'common'
+	// Let's assume we use 'common' as the section name
+	_ = d.uci.Delete(config, section, "")
+	err := d.uci.Set(config, section, "", "xfrpc")
+	if err != nil {
+		return nil, fmt.Errorf("failed to create xfrpc common section: %v", err)
+	}
+
+	if cfg.Enabled != "" {
+		d.uci.Set(config, section, "enabled", cfg.Enabled)
+	}
+	if cfg.LogLevel != "" {
+		d.uci.Set(config, section, "loglevel", cfg.LogLevel)
+	}
+	if cfg.ServerAddr != "" {
+		d.uci.Set(config, section, "server_addr", cfg.ServerAddr)
+	}
+	if cfg.ServerPort != "" {
+		d.uci.Set(config, section, "server_port", cfg.ServerPort)
+	}
+	if cfg.Token != "" {
+		d.uci.Set(config, section, "token", cfg.Token)
+	}
+
+	if err := d.uci.Commit(config); err != nil {
+		return nil, err
+	}
+
+	return "ok", nil
+}
+
+func (d *Dispatcher) handleAddXfrpcTcpService(req json.RawMessage) (interface{}, error) {
+	var cfg XfrpcTcpServiceConfig
+	if err := json.Unmarshal(req, &cfg); err != nil {
+		return nil, err
+	}
+
+	if cfg.Name == "" {
+		return nil, fmt.Errorf("tcp service name is required")
+	}
+
+	config := "xfrpc"
+	section := cfg.Name
+
+	// Create section of type 'tcp'
+	_ = d.uci.Delete(config, section, "")
+	err := d.uci.Set(config, section, "", "tcp")
+	if err != nil {
+		return nil, fmt.Errorf("failed to create xfrpc tcp section: %v", err)
+	}
+
+	if cfg.Enabled != "" {
+		d.uci.Set(config, section, "enabled", cfg.Enabled)
+	}
+	if cfg.LocalIp != "" {
+		d.uci.Set(config, section, "local_ip", cfg.LocalIp)
+	}
+	if cfg.LocalPort != "" {
+		d.uci.Set(config, section, "local_port", cfg.LocalPort)
+	}
+	if cfg.RemotePort != "" {
+		d.uci.Set(config, section, "remote_port", cfg.RemotePort)
+	}
+	if cfg.StartTime != "" {
+		d.uci.Set(config, section, "start_time", cfg.StartTime)
+	}
+	if cfg.EndTime != "" {
+		d.uci.Set(config, section, "end_time", cfg.EndTime)
+	}
+
+	if err := d.uci.Commit(config); err != nil {
+		return nil, err
+	}
+
+	return "ok", nil
+}
+
+func (d *Dispatcher) handleGetXfrpcConfig(req json.RawMessage) (interface{}, error) {
+	config := "xfrpc"
+	
+	// Get common config
+	common := make(map[string]string)
+	keys := []string{"enabled", "loglevel", "server_addr", "server_port", "token"}
+	for _, k := range keys {
+		val, _ := d.uci.Get(config, "common", k)
+		common[k] = val
+	}
+
+	// Get tcp services
+	tcpServices := make([]map[string]string, 0)
+	sections, _ := d.uci.GetSections(config, "tcp")
+	for _, s := range sections {
+		svc := make(map[string]string)
+		svc["name"] = s
+		keys := []string{"enabled", "local_ip", "local_port", "remote_port", "start_time", "end_time"}
+		for _, k := range keys {
+			val, _ := d.uci.Get(config, s, k)
+			svc[k] = val
+		}
+		tcpServices = append(tcpServices, svc)
+	}
+
+	res := make(map[string]interface{})
+	res["common"] = common
+	res["tcp_services"] = tcpServices
+	return res, nil
+}
