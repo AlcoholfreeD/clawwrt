@@ -153,6 +153,7 @@ func (d *Dispatcher) registerRoutes() {
 	d.routes["set_xfrpc_common"] = d.handleSetXfrpcCommon
 	d.routes["add_xfrpc_tcp_service"] = d.handleAddXfrpcTcpService
 	d.routes["get_xfrpc_config"] = d.handleGetXfrpcConfig
+	d.routes["restart_xfrpc"] = d.handleRestartXfrpc
 }
 
 func (d *Dispatcher) Dispatch(op, reqID string, raw json.RawMessage) ([]byte, error) {

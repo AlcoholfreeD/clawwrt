@@ -3,6 +3,8 @@ package handler
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
+	"time"
 )
 
 type XfrpcCommonConfig struct {
@@ -112,7 +114,7 @@ func (d *Dispatcher) handleAddXfrpcTcpService(req json.RawMessage) (interface{},
 
 func (d *Dispatcher) handleGetXfrpcConfig(req json.RawMessage) (interface{}, error) {
 	config := "xfrpc"
-	
+
 	// Get common config
 	common := make(map[string]string)
 	keys := []string{"enabled", "loglevel", "server_addr", "server_port", "token"}
@@ -139,4 +141,20 @@ func (d *Dispatcher) handleGetXfrpcConfig(req json.RawMessage) (interface{}, err
 	res["common"] = common
 	res["tcp_services"] = tcpServices
 	return res, nil
+}
+
+func (d *Dispatcher) handleRestartXfrpc(req json.RawMessage) (interface{}, error) {
+	out, err := d.exec.Run("/etc/init.d/xfrpc restart", 20*time.Second)
+	trimmedOut := strings.TrimSpace(out)
+	if err != nil {
+		if trimmedOut != "" {
+			return nil, fmt.Errorf("failed to restart xfrpc: %v (output: %s)", err, trimmedOut)
+		}
+		return nil, fmt.Errorf("failed to restart xfrpc: %v", err)
+	}
+
+	return map[string]interface{}{
+		"status": "ok",
+		"output": trimmedOut,
+	}, nil
 }
