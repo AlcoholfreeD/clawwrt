@@ -51,7 +51,7 @@ func main() {
 		cancel()
 	}()
 
-	// 4. Run WebSocket client
+	// 4. Run transport client
 	if err := client.Run(ctx); err != nil && err != context.Canceled {
 		log.Fatalf("Fatal error: %v", err)
 	}

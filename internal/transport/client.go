@@ -115,6 +115,19 @@ func (c *WSClient) SendJSON(v interface{}) error {
 	return c.conn.WriteJSON(v)
 }
 
+// SendEvent sends an unsolicited push event to the openclaw-wrt server.
+// The server will emit it as a DeviceEvent so registered channel handlers
+// (e.g. Feishu, WeChat) can be notified.
+func (c *WSClient) SendEvent(op string, data interface{}) error {
+	msg := map[string]interface{}{
+		"op":        op,
+		"device_id": c.cfg.DeviceID,
+		"req_id":    fmt.Sprintf("ev_%016x", time.Now().UnixNano()),
+		"data":      data,
+	}
+	return c.SendJSON(msg)
+}
+
 func (c *WSClient) readLoop(ctx context.Context) error {
 	for {
 		_, message, err := c.conn.ReadMessage()
