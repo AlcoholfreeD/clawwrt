@@ -481,10 +481,78 @@ func (d *Dispatcher) handleGetWireguardVpnGeneric() (interface{}, error) {
 }
 
 func (d *Dispatcher) handleSetWireguardVpn(req json.RawMessage) (interface{}, error) {
-	if d.distro.IsOpenWrt() {
+	if d.distro != nil && d.distro.IsOpenWrt() {
 		return d.handleSetWireguardVpnOpenWrt(req)
 	}
 	return d.handleSetWireguardVpnGeneric(req)
+}
+
+func (d *Dispatcher) handleResetWireguardVpn(req json.RawMessage) (interface{}, error) {
+	var payload struct {
+		Data struct {
+			Interface   string `json:"interface"`
+			FlushRoutes *bool  `json:"flush_routes"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(req, &payload); err != nil && string(req) != "" && string(req) != "null" {
+		return nil, err
+	}
+
+	iface := strings.TrimSpace(payload.Data.Interface)
+	if iface == "" {
+		iface = "wg0"
+	}
+
+	flushRoutes := true
+	if payload.Data.FlushRoutes != nil {
+		flushRoutes = *payload.Data.FlushRoutes
+	}
+
+	if d.distro != nil && d.distro.IsOpenWrt() {
+		_, _ = d.exec.Run(fmt.Sprintf("ifdown %s >/dev/null 2>&1", iface), 15*time.Second)
+		_ = d.uci.Delete("network", iface, "")
+		peerSections, _ := d.uci.GetSections("network", "wireguard_"+iface)
+		for _, peer := range peerSections {
+			_ = d.uci.Delete("network", peer, "")
+		}
+		if err := d.uci.Commit("network"); err != nil {
+			return nil, err
+		}
+
+		zones, _ := d.uci.GetSections("firewall", "zone")
+		for _, zone := range zones {
+			name, _ := d.uci.Get("firewall", zone, "name")
+			if name == "wan" {
+				_ = d.uci.DelList("firewall", zone, "network", iface)
+				_ = d.uci.Commit("firewall")
+				_, _ = d.exec.Run("/etc/init.d/firewall reload >/dev/null 2>&1", 10*time.Second)
+				break
+			}
+		}
+
+		if flushRoutes {
+			_, _ = d.exec.Run(fmt.Sprintf("ip route flush dev %s proto static >/dev/null 2>&1", iface), 10*time.Second)
+		}
+		_, _ = d.exec.Run("/etc/init.d/network reload >/dev/null 2>&1", 20*time.Second)
+
+		return map[string]interface{}{
+			"interface":    iface,
+			"flush_routes": flushRoutes,
+			"distro":       "openwrt",
+		}, nil
+	}
+
+	_, _ = d.exec.Run(fmt.Sprintf("wg-quick down %s >/dev/null 2>&1", iface), 30*time.Second)
+	_, _ = d.exec.Run(fmt.Sprintf("rm -f /etc/wireguard/%s.conf", iface), 5*time.Second)
+	if flushRoutes {
+		_, _ = d.exec.Run(fmt.Sprintf("ip route flush dev %s proto static >/dev/null 2>&1", iface), 10*time.Second)
+	}
+
+	return map[string]interface{}{
+		"interface":    iface,
+		"flush_routes": flushRoutes,
+		"distro":       "generic",
+	}, nil
 }
 
 // handleSetWireguardVpnOpenWrt configures WireGuard via UCI (OpenWrt native).

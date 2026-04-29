@@ -83,6 +83,7 @@ func (d *Dispatcher) registerRoutes() {
 	// P1: VPN
 	d.routes["get_wireguard_vpn"] = d.handleGetWireguardVpn
 	d.routes["set_wireguard_vpn"] = d.handleSetWireguardVpn
+	d.routes["reset_wireguard_vpn"] = d.handleResetWireguardVpn
 	d.routes["get_wireguard_vpn_status"] = d.handleGetWireguardVpnStatus
 	d.routes["generate_wireguard_keys"] = d.handleGenerateWireguardKeys
 	d.routes["get_ipsec_vpn"] = d.handleGetIpsecVpn
