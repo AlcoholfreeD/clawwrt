@@ -141,6 +141,8 @@ func (d *Dispatcher) registerRoutes() {
 
 	// P2: Network
 	d.routes["get_network_interfaces"] = d.handleGetNetworkInterfaces
+	d.routes["get_br_lan"] = d.handleGetBrLan
+	d.routes["set_br_lan"] = d.handleSetBrLan
 
 	// P2: Auth (wdctlx required)
 	d.routes["gateway_heartbeat"] = d.handleGatewayHeartbeat
