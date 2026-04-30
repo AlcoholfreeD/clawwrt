@@ -509,9 +509,19 @@ func (d *Dispatcher) handleResetWireguardVpn(req json.RawMessage) (interface{}, 
 	}
 
 	if d.distro != nil && d.distro.IsOpenWrt() {
+		endpointHosts := make([]string, 0)
+		peerSections, _ := d.uci.GetSections("network", "wireguard_"+iface)
+		for _, peer := range peerSections {
+			if host, err := d.uci.Get("network", peer, "endpoint_host"); err == nil {
+				host = strings.TrimSpace(host)
+				if host != "" {
+					endpointHosts = append(endpointHosts, host)
+				}
+			}
+		}
+
 		_, _ = d.exec.Run(fmt.Sprintf("ifdown %s >/dev/null 2>&1", iface), 15*time.Second)
 		_ = d.uci.Delete("network", iface, "")
-		peerSections, _ := d.uci.GetSections("network", "wireguard_"+iface)
 		for _, peer := range peerSections {
 			_ = d.uci.Delete("network", peer, "")
 		}
@@ -532,6 +542,7 @@ func (d *Dispatcher) handleResetWireguardVpn(req json.RawMessage) (interface{}, 
 
 		if flushRoutes {
 			_, _ = d.exec.Run(fmt.Sprintf("ip route flush dev %s proto static >/dev/null 2>&1", iface), 10*time.Second)
+			d.cleanupStaticRoutesByHosts(endpointHosts)
 		}
 		_, _ = d.exec.Run("/etc/init.d/network reload >/dev/null 2>&1", 20*time.Second)
 
@@ -553,6 +564,66 @@ func (d *Dispatcher) handleResetWireguardVpn(req json.RawMessage) (interface{}, 
 		"flush_routes": flushRoutes,
 		"distro":       "generic",
 	}, nil
+}
+
+func (d *Dispatcher) cleanupStaticRoutesByHosts(hosts []string) {
+	seen := make(map[string]struct{})
+	for _, rawHost := range hosts {
+		for _, cidr := range endpointHostToCIDRs(rawHost) {
+			if _, ok := seen[cidr]; ok {
+				continue
+			}
+			seen[cidr] = struct{}{}
+			_, _ = d.exec.Run(fmt.Sprintf("ip route del %s proto static >/dev/null 2>&1", cidr), 10*time.Second)
+		}
+	}
+}
+
+func endpointHostToCIDRs(rawHost string) []string {
+	host := strings.TrimSpace(rawHost)
+	if host == "" {
+		return nil
+	}
+
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.To4() != nil {
+			return []string{ip.String() + "/32"}
+		}
+		return []string{ip.String() + "/128"}
+	}
+
+	if strings.Count(host, ":") == 1 && !strings.Contains(host, "]") {
+		parts := strings.SplitN(host, ":", 2)
+		if len(parts) == 2 {
+			host = parts[0]
+		}
+	}
+
+	ips, err := lookupDomainIPs(host)
+	if err != nil {
+		return nil
+	}
+
+	seen := make(map[string]struct{})
+	out := make([]string, 0, len(ips))
+	for _, ip := range ips {
+		if ip == nil {
+			continue
+		}
+		cidr := ""
+		if ip.To4() != nil {
+			cidr = ip.String() + "/32"
+		} else {
+			cidr = ip.String() + "/128"
+		}
+		if _, ok := seen[cidr]; ok {
+			continue
+		}
+		seen[cidr] = struct{}{}
+		out = append(out, cidr)
+	}
+
+	return out
 }
 
 // handleSetWireguardVpnOpenWrt configures WireGuard via UCI (OpenWrt native).
