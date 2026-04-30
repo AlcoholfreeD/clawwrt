@@ -13,6 +13,22 @@ type routeTarget struct {
 	dest string
 }
 
+// toStringSlice converts a JSON-decoded value to []string if it is a slice,
+// returning (nil, false) for scalar values. This is used to distinguish UCI
+// list fields (e.g. allowed_ips, addresses) from plain option fields so that
+// list entries are written with uci add_list instead of uci set.
+func toStringSlice(v interface{}) ([]string, bool) {
+	arr, ok := v.([]interface{})
+	if !ok {
+		return nil, false
+	}
+	out := make([]string, 0, len(arr))
+	for _, item := range arr {
+		out = append(out, fmt.Sprintf("%v", item))
+	}
+	return out, true
+}
+
 func parseUCIShowSection(out string) map[string]interface{} {
 	res := make(map[string]interface{})
 	lines := strings.Split(out, "\n")

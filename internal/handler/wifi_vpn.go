@@ -591,8 +591,14 @@ func (d *Dispatcher) handleSetWireguardVpnOpenWrt(req json.RawMessage) (interfac
 		if k == "_name" || k == "_type" || k == "proto" || k == "private_key" {
 			continue
 		}
-		if err := d.uci.Set("network", "wg0", k, fmt.Sprintf("%v", v)); err != nil {
-			return nil, err
+		if slice, ok := toStringSlice(v); ok {
+			if err := d.uci.SetList("network", "wg0", k, slice); err != nil {
+				return nil, err
+			}
+		} else {
+			if err := d.uci.Set("network", "wg0", k, fmt.Sprintf("%v", v)); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if privKey != "" {
@@ -610,8 +616,14 @@ func (d *Dispatcher) handleSetWireguardVpnOpenWrt(req json.RawMessage) (interfac
 			if k == "_name" || k == "_type" || k == "interface" {
 				continue
 			}
-			if err := d.uci.Set("network", name, k, fmt.Sprintf("%v", v)); err != nil {
-				return nil, err
+			if slice, ok := toStringSlice(v); ok {
+				if err := d.uci.SetList("network", name, k, slice); err != nil {
+					return nil, err
+				}
+			} else {
+				if err := d.uci.Set("network", name, k, fmt.Sprintf("%v", v)); err != nil {
+					return nil, err
+				}
 			}
 		}
 	}
