@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -640,6 +641,9 @@ func (d *Dispatcher) handleSetWireguardVpnOpenWrt(req json.RawMessage) (interfac
 	if payload.Data.Interface == nil {
 		return nil, fmt.Errorf("missing data.interface")
 	}
+	if err := validateWireguardPeerRoutingPolicy(payload.Data.Peers); err != nil {
+		return nil, err
+	}
 
 	privKey, _ := d.uci.Get("network", "wg0", "private_key")
 	if pk, ok := payload.Data.Interface["private_key"].(string); ok && pk != "" {
@@ -748,6 +752,9 @@ func (d *Dispatcher) handleSetWireguardVpnGeneric(req json.RawMessage) (interfac
 	if payload.Data.Interface == nil {
 		return nil, fmt.Errorf("missing data.interface")
 	}
+	if err := validateWireguardPeerRoutingPolicy(payload.Data.Peers); err != nil {
+		return nil, err
+	}
 
 	// Build wg-quick style config
 	conf := buildWireguardConf(payload.Data.Interface, payload.Data.Peers)
@@ -775,6 +782,83 @@ func (d *Dispatcher) handleSetWireguardVpnGeneric(req json.RawMessage) (interfac
 func (d *Dispatcher) handleGetWireguardVpnStatus(req json.RawMessage) (interface{}, error) {
 	out, err := d.exec.Run("wg show 2>&1", 10*time.Second)
 	return map[string]string{"status": out}, err
+}
+
+func validateWireguardPeerRoutingPolicy(peers []map[string]interface{}) error {
+	for i, peer := range peers {
+		disabled, explicit := parseRouteAllowedIPsDisabled(peer["route_allowed_ips"])
+		if !explicit || !disabled {
+			continue
+		}
+
+		allowed := normalizeAllowedIPsFromPeer(peer["allowed_ips"])
+		if len(allowed) == 1 && isHostOnlyCIDR(allowed[0]) {
+			return fmt.Errorf(
+				"invalid peer[%d] config: route_allowed_ips=0 with single host allowed_ips=%q is forbidden; use allowed_ips=0.0.0.0/0 and control traffic via set_vpn_routes",
+				i,
+				allowed[0],
+			)
+		}
+	}
+
+	return nil
+}
+
+func parseRouteAllowedIPsDisabled(value interface{}) (disabled bool, explicit bool) {
+	switch v := value.(type) {
+	case nil:
+		return false, false
+	case bool:
+		return !v, true
+	case float64:
+		return v == 0, true
+	case int:
+		return v == 0, true
+	case string:
+		normalized := strings.TrimSpace(strings.ToLower(v))
+		switch normalized {
+		case "", "0", "false", "off", "no":
+			return true, true
+		case "1", "true", "on", "yes":
+			return false, true
+		default:
+			return false, true
+		}
+	default:
+		return false, true
+	}
+}
+
+func normalizeAllowedIPsFromPeer(value interface{}) []string {
+	raw := make([]string, 0)
+	if arr, ok := toStringSlice(value); ok {
+		raw = append(raw, arr...)
+	} else if s, ok := value.(string); ok {
+		raw = append(raw, strings.FieldsFunc(s, func(r rune) bool {
+			return r == ',' || r == ' ' || r == '\t' || r == '\n'
+		})...)
+	}
+
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		norm := normalizeCIDR(item)
+		if norm != "" {
+			out = append(out, norm)
+		}
+	}
+	return out
+}
+
+func isHostOnlyCIDR(cidr string) bool {
+	parts := strings.Split(strings.TrimSpace(cidr), "/")
+	if len(parts) != 2 {
+		return false
+	}
+	prefix, err := strconv.Atoi(parts[1])
+	if err != nil {
+		return false
+	}
+	return prefix == 32 || prefix == 128
 }
 
 func (d *Dispatcher) handleGenerateWireguardKeys(req json.RawMessage) (interface{}, error) {
