@@ -3,6 +3,7 @@ package handler
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"net"
 	"sort"
 	"strconv"
@@ -979,6 +980,7 @@ func (d *Dispatcher) handleSetVpnRoutes(req json.RawMessage) (interface{}, error
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(req, &payload); err != nil {
+		log.Printf("handleSetVpnRoutes: unmarshal failed: %v", err)
 		return nil, err
 	}
 
@@ -991,26 +993,42 @@ func (d *Dispatcher) handleSetVpnRoutes(req json.RawMessage) (interface{}, error
 		mode = "selective"
 	}
 
-	_, _ = d.exec.Run(fmt.Sprintf("ip route flush dev %s proto static", iface), 10*time.Second)
+	log.Printf(
+		"handleSetVpnRoutes: start interface=%s mode=%s exclude_ips=%d raw_routes_bytes=%d",
+		iface,
+		mode,
+		len(payload.Data.ExcludeIPs),
+		len(payload.Data.Routes),
+	)
+
+	if _, err := d.exec.Run(fmt.Sprintf("ip route flush dev %s proto static", iface), 10*time.Second); err != nil {
+		log.Printf("handleSetVpnRoutes: flush existing routes failed interface=%s err=%v", iface, err)
+	} else {
+		log.Printf("handleSetVpnRoutes: flushed existing routes interface=%s", iface)
+	}
 
 	added := 0
 	failed := 0
 
 	if mode == "full_tunnel" {
 		gw := d.getDefaultGateway()
+		log.Printf("handleSetVpnRoutes: full_tunnel gateway=%s exclude_ips=%d", gw, len(payload.Data.ExcludeIPs))
 		if gw == "" && len(payload.Data.ExcludeIPs) > 0 {
+			log.Printf("handleSetVpnRoutes: missing default gateway for exclude_ips interface=%s", iface)
 			return nil, fmt.Errorf("cannot detect default gateway for exclude_ips")
 		}
 
 		for _, exclude := range payload.Data.ExcludeIPs {
 			dest := normalizeCIDR(exclude)
 			if dest == "" {
+				log.Printf("handleSetVpnRoutes: skip invalid exclude_ip=%q", exclude)
 				continue
 			}
 			if _, err := d.exec.Run(fmt.Sprintf("ip route add %s via %s proto static", dest, gw), 10*time.Second); err == nil {
 				added++
 			} else {
 				failed++
+				log.Printf("handleSetVpnRoutes: add exclude route failed interface=%s dest=%s gateway=%s err=%v", iface, dest, gw, err)
 			}
 		}
 
@@ -1019,25 +1037,32 @@ func (d *Dispatcher) handleSetVpnRoutes(req json.RawMessage) (interface{}, error
 				added++
 			} else {
 				failed++
+				log.Printf("handleSetVpnRoutes: add full_tunnel route failed interface=%s dest=%s err=%v", iface, dest, err)
 			}
 		}
 	} else {
 		routes, err := parseRouteTargets(payload.Data.Routes)
 		if err != nil {
+			log.Printf("handleSetVpnRoutes: parse routes failed interface=%s err=%v", iface, err)
 			return nil, err
 		}
 		if len(routes) == 0 {
+			log.Printf("handleSetVpnRoutes: missing routes interface=%s", iface)
 			return nil, fmt.Errorf("missing routes")
 		}
+		log.Printf("handleSetVpnRoutes: selective routes parsed interface=%s count=%d", iface, len(routes))
 
 		for _, route := range routes {
 			if _, err := d.exec.Run(fmt.Sprintf("ip route add %s dev %s proto static", route.dest, iface), 10*time.Second); err == nil {
 				added++
 			} else {
 				failed++
+				log.Printf("handleSetVpnRoutes: add selective route failed interface=%s dest=%s err=%v", iface, route.dest, err)
 			}
 		}
 	}
+
+	log.Printf("handleSetVpnRoutes: completed interface=%s mode=%s added=%d failed=%d", iface, mode, added, failed)
 
 	return map[string]interface{}{
 		"interface": iface,
