@@ -869,30 +869,73 @@ func (d *Dispatcher) handleGenerateWireguardKeys(req json.RawMessage) (interface
 	return d.handleGenerateWireguardKeysGeneric()
 }
 
-// handleGenerateWireguardKeysOpenWrt generates keys and stores private key in UCI.
+// handleGenerateWireguardKeysOpenWrt generates keys once and stores them under /etc/wireguard.
 func (d *Dispatcher) handleGenerateWireguardKeysOpenWrt() (interface{}, error) {
+	const privKeyPath = "/etc/wireguard/wg0_private.key"
+	const pubKeyPath = "/etc/wireguard/wg0_public.key"
+	syncWireguardPrivateKey := func(privateKey string) error {
+		if d.uci == nil {
+			return nil
+		}
+		if err := d.uci.Set("network", "wg0", "", "interface"); err != nil {
+			return err
+		}
+		if err := d.uci.Set("network", "wg0", "proto", "wireguard"); err != nil {
+			return err
+		}
+		if err := d.uci.Set("network", "wg0", "private_key", privateKey); err != nil {
+			return err
+		}
+		return d.uci.Commit("network")
+	}
+
+	if _, err := d.exec.Run("mkdir -p /etc/wireguard", 5*time.Second); err != nil {
+		return nil, err
+	}
+
+	readKey := func(path string) (string, error) {
+		out, err := d.exec.Run(fmt.Sprintf("cat %s 2>/dev/null", path), 5*time.Second)
+		if err != nil {
+			return "", err
+		}
+		key := strings.TrimSpace(out)
+		if key == "" {
+			return "", fmt.Errorf("empty key file: %s", path)
+		}
+		return key, nil
+	}
+
+	priv, privErr := readKey(privKeyPath)
+	pub, pubErr := readKey(pubKeyPath)
+	if privErr == nil && pubErr == nil {
+		if err := syncWireguardPrivateKey(priv); err != nil {
+			return nil, err
+		}
+		return map[string]string{"public_key": pub}, nil
+	}
+
 	priv, err := d.exec.Run("wg genkey", 5*time.Second)
 	if err != nil {
 		return nil, err
 	}
 	priv = strings.TrimSpace(priv)
 
-	pub, err := d.exec.Run(fmt.Sprintf("printf '%%s' '%s' | wg pubkey", priv), 5*time.Second)
+	pub, err = d.exec.Run(fmt.Sprintf("printf '%%s' '%s' | wg pubkey", priv), 5*time.Second)
 	if err != nil {
 		return nil, err
 	}
 	pub = strings.TrimSpace(pub)
 
-	if err := d.uci.Set("network", "wg0", "", "interface"); err != nil {
-		return nil, err
+	escapedPriv := strings.ReplaceAll(priv, "'", "'\\''")
+	escapedPub := strings.ReplaceAll(pub, "'", "'\\''")
+	if _, err := d.exec.Run(fmt.Sprintf("printf '%%s\n' '%s' > %s", escapedPriv, privKeyPath), 5*time.Second); err != nil {
+		return nil, fmt.Errorf("failed to write private key file: %v", err)
 	}
-	if err := d.uci.Set("network", "wg0", "proto", "wireguard"); err != nil {
-		return nil, err
+	if _, err := d.exec.Run(fmt.Sprintf("printf '%%s\n' '%s' > %s", escapedPub, pubKeyPath), 5*time.Second); err != nil {
+		return nil, fmt.Errorf("failed to write public key file: %v", err)
 	}
-	if err := d.uci.Set("network", "wg0", "private_key", priv); err != nil {
-		return nil, err
-	}
-	if err := d.uci.Commit("network"); err != nil {
+
+	if err := syncWireguardPrivateKey(priv); err != nil {
 		return nil, err
 	}
 
