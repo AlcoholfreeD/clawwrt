@@ -112,7 +112,7 @@ func (d *Dispatcher) handleAddXfrpcTcpService(req json.RawMessage) (interface{},
 	return "ok", nil
 }
 
-func (d *Dispatcher) handleGetXfrpcConfig(req json.RawMessage) (interface{}, error) {
+func (d *Dispatcher) handleGetXfrpcCommonConfig(req json.RawMessage) (interface{}, error) {
 	config := "xfrpc"
 
 	// Get common config
@@ -123,24 +123,7 @@ func (d *Dispatcher) handleGetXfrpcConfig(req json.RawMessage) (interface{}, err
 		common[k] = val
 	}
 
-	// Get tcp services
-	tcpServices := make([]map[string]string, 0)
-	sections, _ := d.uci.GetSections(config, "tcp")
-	for _, s := range sections {
-		svc := make(map[string]string)
-		svc["name"] = s
-		keys := []string{"enabled", "local_ip", "local_port", "remote_port", "start_time", "end_time"}
-		for _, k := range keys {
-			val, _ := d.uci.Get(config, s, k)
-			svc[k] = val
-		}
-		tcpServices = append(tcpServices, svc)
-	}
-
-	res := make(map[string]interface{})
-	res["common"] = common
-	res["tcp_services"] = tcpServices
-	return res, nil
+	return common, nil
 }
 
 func (d *Dispatcher) handleRestartXfrpc(req json.RawMessage) (interface{}, error) {
@@ -157,4 +140,85 @@ func (d *Dispatcher) handleRestartXfrpc(req json.RawMessage) (interface{}, error
 		"status": "ok",
 		"output": trimmedOut,
 	}, nil
+}
+
+func (d *Dispatcher) handleGetXfrpcTcpService(req json.RawMessage) (interface{}, error) {
+	var params struct {
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(req, &params); err != nil {
+		return nil, err
+	}
+	if params.Name == "" {
+		return nil, fmt.Errorf("service name is required")
+	}
+
+	config := "xfrpc"
+	svc := make(map[string]string)
+	svc["name"] = params.Name
+	keys := []string{"enabled", "local_ip", "local_port", "remote_port", "start_time", "end_time"}
+	for _, k := range keys {
+		val, _ := d.uci.Get(config, params.Name, k)
+		svc[k] = val
+	}
+	return svc, nil
+}
+
+func (d *Dispatcher) handleDelXfrpcTcpService(req json.RawMessage) (interface{}, error) {
+	var params struct {
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(req, &params); err != nil {
+		return nil, err
+	}
+	if params.Name == "" {
+		return nil, fmt.Errorf("service name is required")
+	}
+
+	config := "xfrpc"
+	if err := d.uci.Delete(config, params.Name, ""); err != nil {
+		return nil, err
+	}
+
+	if err := d.uci.Commit(config); err != nil {
+		return nil, err
+	}
+
+	return "ok", nil
+}
+
+func (d *Dispatcher) handleDisableXfrpcTcpService(req json.RawMessage) (interface{}, error) {
+	var params struct {
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(req, &params); err != nil {
+		return nil, err
+	}
+	if params.Name == "" {
+		return nil, fmt.Errorf("service name is required")
+	}
+
+	config := "xfrpc"
+	if err := d.uci.Set(config, params.Name, "enabled", "0"); err != nil {
+		return nil, err
+	}
+
+	if err := d.uci.Commit(config); err != nil {
+		return nil, err
+	}
+
+	return "ok", nil
+}
+
+func (d *Dispatcher) handleDisableXfrpcService(req json.RawMessage) (interface{}, error) {
+	config := "xfrpc"
+	if err := d.uci.Set(config, "common", "enabled", "0"); err != nil {
+		return nil, err
+	}
+
+	if err := d.uci.Commit(config); err != nil {
+		return nil, err
+	}
+
+	return "ok", nil
 }
