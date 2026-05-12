@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"sync"
 	"time"
 
 	"github.com/liudf0716/clawwrt/internal/sysutil"
@@ -23,6 +24,8 @@ type Dispatcher struct {
 	wdctlx *sysutil.WdctlxClient
 	distro *sysutil.DistroInfo
 	start  time.Time
+	firmwareUpgradeMu       sync.Mutex
+	firmwareUpgradeInFlight bool
 }
 
 func NewDispatcher(uci *sysutil.UCI, exec CommandRunner, wdctlx *sysutil.WdctlxClient) *Dispatcher {

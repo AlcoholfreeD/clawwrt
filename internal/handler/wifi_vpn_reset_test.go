@@ -87,3 +87,36 @@ func TestResetWireguardVpnGenericRunsExpectedCommands(t *testing.T) {
 		t.Fatalf("unexpected flush_routes %v", got)
 	}
 }
+	
+func TestResetWireguardVpnOpenWrtDeletesHotplugScript(t *testing.T) {
+	runner := &recordingRunner{}
+	d := &Dispatcher{exec: runner, distro: &sysutil.DistroInfo{ID: sysutil.DistroOpenWrt}}
+
+	response, err := d.handleResetWireguardVpn(json.RawMessage(`{"data":{"interface":"wg0","flush_routes":false}}`))
+	if err != nil {
+		t.Fatalf("handleResetWireguardVpn returned error: %v", err)
+	}
+
+	expectedCommands := []string{
+		"ifdown wg0 >/dev/null 2>&1",
+		"rm -f " + openWrtVpnRoutesHotplugScriptPath("wg0"),
+		"/etc/init.d/network reload >/dev/null 2>&1",
+	}
+	if !reflect.DeepEqual(runner.commands, expectedCommands) {
+		t.Fatalf("unexpected commands: got %#v want %#v", runner.commands, expectedCommands)
+	}
+
+	result, ok := response.(map[string]interface{})
+	if !ok {
+		t.Fatalf("unexpected response type %T", response)
+	}
+	if got := result["interface"]; got != "wg0" {
+		t.Fatalf("unexpected interface %v", got)
+	}
+	if got := result["flush_routes"]; got != false {
+		t.Fatalf("unexpected flush_routes %v", got)
+	}
+	if got := result["distro"]; got != "openwrt" {
+		t.Fatalf("unexpected distro %v", got)
+	}
+}

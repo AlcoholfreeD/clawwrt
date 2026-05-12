@@ -27,7 +27,18 @@ func (d *Dispatcher) handleFirmwareUpgrade(req json.RawMessage) (interface{}, er
 		return nil, err
 	}
 
+	d.firmwareUpgradeMu.Lock()
+	if d.firmwareUpgradeInFlight {
+		d.firmwareUpgradeMu.Unlock()
+		return nil, fmt.Errorf("firmware upgrade is already in progress")
+	}
+	d.firmwareUpgradeInFlight = true
+	d.firmwareUpgradeMu.Unlock()
+
 	if !strings.HasPrefix(p.URL, "http") {
+		d.firmwareUpgradeMu.Lock()
+		d.firmwareUpgradeInFlight = false
+		d.firmwareUpgradeMu.Unlock()
 		return nil, fmt.Errorf("invalid URL")
 	}
 
@@ -36,7 +47,11 @@ func (d *Dispatcher) handleFirmwareUpgrade(req json.RawMessage) (interface{}, er
 		if p.Force {
 			cmd = fmt.Sprintf("sysupgrade -F '%s' &", p.URL)
 		}
-		d.exec.Run(cmd, 600*time.Second)
+		if _, err := d.exec.Run(cmd, 600*time.Second); err != nil {
+			d.firmwareUpgradeMu.Lock()
+			d.firmwareUpgradeInFlight = false
+			d.firmwareUpgradeMu.Unlock()
+		}
 	}()
 	return "upgrading...", nil
 }

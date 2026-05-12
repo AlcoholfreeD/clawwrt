@@ -512,33 +512,38 @@ func (d *Dispatcher) handleResetWireguardVpn(req json.RawMessage) (interface{}, 
 
 	if d.distro != nil && d.distro.IsOpenWrt() {
 		endpointHosts := make([]string, 0)
-		peerSections, _ := d.uci.GetSections("network", "wireguard_"+iface)
-		for _, peer := range peerSections {
-			if host, err := d.uci.Get("network", peer, "endpoint_host"); err == nil {
-				host = strings.TrimSpace(host)
-				if host != "" {
-					endpointHosts = append(endpointHosts, host)
+		peerSections := make([]string, 0)
+		if d.uci != nil {
+			peerSections, _ = d.uci.GetSections("network", "wireguard_"+iface)
+			for _, peer := range peerSections {
+				if host, err := d.uci.Get("network", peer, "endpoint_host"); err == nil {
+					host = strings.TrimSpace(host)
+					if host != "" {
+						endpointHosts = append(endpointHosts, host)
+					}
 				}
 			}
 		}
 
 		_, _ = d.exec.Run(fmt.Sprintf("ifdown %s >/dev/null 2>&1", iface), 15*time.Second)
-		_ = d.uci.Delete("network", iface, "")
-		for _, peer := range peerSections {
-			_ = d.uci.Delete("network", peer, "")
-		}
-		if err := d.uci.Commit("network"); err != nil {
-			return nil, err
-		}
+		if d.uci != nil {
+			_ = d.uci.Delete("network", iface, "")
+			for _, peer := range peerSections {
+				_ = d.uci.Delete("network", peer, "")
+			}
+			if err := d.uci.Commit("network"); err != nil {
+				return nil, err
+			}
 
-		zones, _ := d.uci.GetSections("firewall", "zone")
-		for _, zone := range zones {
-			name, _ := d.uci.Get("firewall", zone, "name")
-			if name == "wan" {
-				_ = d.uci.DelList("firewall", zone, "network", iface)
-				_ = d.uci.Commit("firewall")
-				_, _ = d.exec.Run("/etc/init.d/firewall reload >/dev/null 2>&1", 10*time.Second)
-				break
+			zones, _ := d.uci.GetSections("firewall", "zone")
+			for _, zone := range zones {
+				name, _ := d.uci.Get("firewall", zone, "name")
+				if name == "wan" {
+					_ = d.uci.DelList("firewall", zone, "network", iface)
+					_ = d.uci.Commit("firewall")
+					_, _ = d.exec.Run("/etc/init.d/firewall reload >/dev/null 2>&1", 10*time.Second)
+					break
+				}
 			}
 		}
 
@@ -546,6 +551,7 @@ func (d *Dispatcher) handleResetWireguardVpn(req json.RawMessage) (interface{}, 
 			_, _ = d.exec.Run(fmt.Sprintf("ip route flush dev %s proto static >/dev/null 2>&1", iface), 10*time.Second)
 			d.cleanupStaticRoutesByHosts(endpointHosts)
 		}
+		_ = d.deleteOpenWrtVpnRoutesHotplugScript(iface)
 		_, _ = d.exec.Run("/etc/init.d/network reload >/dev/null 2>&1", 20*time.Second)
 
 		return map[string]interface{}{
@@ -1005,21 +1011,12 @@ func (d *Dispatcher) handleGetVpnRoutes(req json.RawMessage) (interface{}, error
 	}, nil
 }
 
-func (d *Dispatcher) getDefaultGateway() string {
-	out, err := d.exec.Run("ip route show default 2>/dev/null | head -1 | awk '{for(i=1;i<=NF;i++) if($i==\"via\") print $(i+1)}'", 5*time.Second)
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(out)
-}
-
 func (d *Dispatcher) handleSetVpnRoutes(req json.RawMessage) (interface{}, error) {
 	var payload struct {
 		Data struct {
-			Interface  string          `json:"interface"`
-			Mode       string          `json:"mode"`
-			Routes     json.RawMessage `json:"routes"`
-			ExcludeIPs []string        `json:"exclude_ips"`
+			Interface string          `json:"interface"`
+			Mode      string          `json:"mode"`
+			Routes    json.RawMessage `json:"routes"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(req, &payload); err != nil {
@@ -1037,13 +1034,18 @@ func (d *Dispatcher) handleSetVpnRoutes(req json.RawMessage) (interface{}, error
 	}
 
 	log.Printf(
-		"handleSetVpnRoutes: start interface=%s mode=%s exclude_ips=%d raw_routes_bytes=%d",
+		"handleSetVpnRoutes: start interface=%s mode=%s raw_routes_bytes=%d",
 		iface,
 		mode,
-		len(payload.Data.ExcludeIPs),
 		len(payload.Data.Routes),
 	)
 
+	if mode != "selective" {
+		log.Printf("handleSetVpnRoutes: unsupported mode interface=%s mode=%s", iface, mode)
+		return nil, fmt.Errorf("unsupported mode: %s", mode)
+	}
+
+	isOpenWrt := d.distro != nil && d.distro.IsOpenWrt()
 	if _, err := d.exec.Run(fmt.Sprintf("ip route flush dev %s proto static", iface), 10*time.Second); err != nil {
 		log.Printf("handleSetVpnRoutes: flush existing routes failed interface=%s err=%v", iface, err)
 	} else {
@@ -1053,56 +1055,32 @@ func (d *Dispatcher) handleSetVpnRoutes(req json.RawMessage) (interface{}, error
 	added := 0
 	failed := 0
 
-	if mode == "full_tunnel" {
-		gw := d.getDefaultGateway()
-		log.Printf("handleSetVpnRoutes: full_tunnel gateway=%s exclude_ips=%d", gw, len(payload.Data.ExcludeIPs))
-		if gw == "" && len(payload.Data.ExcludeIPs) > 0 {
-			log.Printf("handleSetVpnRoutes: missing default gateway for exclude_ips interface=%s", iface)
-			return nil, fmt.Errorf("cannot detect default gateway for exclude_ips")
-		}
+	routes, err := parseRouteTargets(payload.Data.Routes)
+	if err != nil {
+		log.Printf("handleSetVpnRoutes: parse routes failed interface=%s err=%v", iface, err)
+		return nil, err
+	}
+	if len(routes) == 0 {
+		log.Printf("handleSetVpnRoutes: missing routes interface=%s", iface)
+		return nil, fmt.Errorf("missing routes")
+	}
+	log.Printf("handleSetVpnRoutes: selective routes parsed interface=%s count=%d", iface, len(routes))
 
-		for _, exclude := range payload.Data.ExcludeIPs {
-			dest := normalizeCIDR(exclude)
-			if dest == "" {
-				log.Printf("handleSetVpnRoutes: skip invalid exclude_ip=%q", exclude)
-				continue
-			}
-			if _, err := d.exec.Run(fmt.Sprintf("ip route add %s via %s proto static", dest, gw), 10*time.Second); err == nil {
-				added++
-			} else {
-				failed++
-				log.Printf("handleSetVpnRoutes: add exclude route failed interface=%s dest=%s gateway=%s err=%v", iface, dest, gw, err)
-			}
+	for _, route := range routes {
+		if _, err := d.exec.Run(fmt.Sprintf("ip route add %s dev %s proto static", route.dest, iface), 10*time.Second); err == nil {
+			added++
+		} else {
+			failed++
+			log.Printf("handleSetVpnRoutes: add selective route failed interface=%s dest=%s err=%v", iface, route.dest, err)
 		}
+	}
 
-		for _, dest := range []string{"0.0.0.0/1", "128.0.0.0/1"} {
-			if _, err := d.exec.Run(fmt.Sprintf("ip route add %s dev %s proto static", dest, iface), 10*time.Second); err == nil {
-				added++
-			} else {
-				failed++
-				log.Printf("handleSetVpnRoutes: add full_tunnel route failed interface=%s dest=%s err=%v", iface, dest, err)
-			}
-		}
-	} else {
-		routes, err := parseRouteTargets(payload.Data.Routes)
-		if err != nil {
-			log.Printf("handleSetVpnRoutes: parse routes failed interface=%s err=%v", iface, err)
+	if isOpenWrt {
+		if err := d.writeOpenWrtVpnRoutesHotplugScript(iface, routes); err != nil {
+			log.Printf("handleSetVpnRoutes: write hotplug script failed interface=%s err=%v", iface, err)
 			return nil, err
 		}
-		if len(routes) == 0 {
-			log.Printf("handleSetVpnRoutes: missing routes interface=%s", iface)
-			return nil, fmt.Errorf("missing routes")
-		}
-		log.Printf("handleSetVpnRoutes: selective routes parsed interface=%s count=%d", iface, len(routes))
-
-		for _, route := range routes {
-			if _, err := d.exec.Run(fmt.Sprintf("ip route add %s dev %s proto static", route.dest, iface), 10*time.Second); err == nil {
-				added++
-			} else {
-				failed++
-				log.Printf("handleSetVpnRoutes: add selective route failed interface=%s dest=%s err=%v", iface, route.dest, err)
-			}
-		}
+		log.Printf("handleSetVpnRoutes: wrote hotplug script interface=%s routes=%d", iface, len(routes))
 	}
 
 	log.Printf("handleSetVpnRoutes: completed interface=%s mode=%s added=%d failed=%d", iface, mode, added, failed)
@@ -1113,6 +1091,44 @@ func (d *Dispatcher) handleSetVpnRoutes(req json.RawMessage) (interface{}, error
 		"added":     added,
 		"failed":    failed,
 	}, nil
+}
+
+func (d *Dispatcher) writeOpenWrtVpnRoutesHotplugScript(iface string, routes []routeTarget) error {
+	if d == nil || d.exec == nil {
+		return fmt.Errorf("executor unavailable")
+	}
+
+	scriptPath := openWrtVpnRoutesHotplugScriptPath(iface)
+	var script strings.Builder
+	script.WriteString("#!/bin/sh\n")
+	script.WriteString("[ \"$ACTION\" = \"ifup\" ] || exit 0\n")
+	script.WriteString(fmt.Sprintf("[ \"$INTERFACE\" = \"%s\" ] || exit 0\n", iface))
+	for _, route := range routes {
+		script.WriteString(fmt.Sprintf("ip route replace %s dev %s proto static\n", route.dest, iface))
+	}
+
+	command := fmt.Sprintf(
+		"mkdir -p /etc/hotplug.d/iface && cat <<'EOF' > %s\n%sEOF\nchmod 755 %s",
+		scriptPath,
+		script.String(),
+		scriptPath,
+	)
+	_, err := d.exec.Run(command, 5*time.Second)
+	return err
+}
+
+func (d *Dispatcher) deleteOpenWrtVpnRoutesHotplugScript(iface string) error {
+	if d == nil || d.exec == nil {
+		return fmt.Errorf("executor unavailable")
+	}
+
+	scriptPath := openWrtVpnRoutesHotplugScriptPath(iface)
+	_, err := d.exec.Run(fmt.Sprintf("rm -f %s", scriptPath), 5*time.Second)
+	return err
+}
+
+func openWrtVpnRoutesHotplugScriptPath(iface string) string {
+	return fmt.Sprintf("/etc/hotplug.d/iface/99-clawwrt-wg-vpn-routes-%s", iface)
 }
 
 func (d *Dispatcher) handleSetVpnDomainRoutes(req json.RawMessage) (interface{}, error) {
@@ -1240,6 +1256,8 @@ func (d *Dispatcher) handleDeleteVpnRoutes(req json.RawMessage) (interface{}, er
 			}
 		}
 	}
+
+	_ = d.deleteOpenWrtVpnRoutesHotplugScript(iface)
 
 	return map[string]interface{}{
 		"interface": iface,
