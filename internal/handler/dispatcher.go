@@ -165,6 +165,7 @@ func (d *Dispatcher) registerRoutes() {
 	d.routes["del_xfrpc_tcp_service"] = d.handleDelXfrpcTcpService
 	d.routes["disable_xfrpc_tcp_service"] = d.handleDisableXfrpcTcpService
 	d.routes["disable_xfrpc_service"] = d.handleDisableXfrpcService
+	d.routes["get_all_xfrpc_tcp_services"] = d.handleGetAllXfrpcTcpServices
 }
 
 func (d *Dispatcher) Dispatch(op, reqID string, raw json.RawMessage) ([]byte, error) {

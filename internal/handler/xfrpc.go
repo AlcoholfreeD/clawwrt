@@ -154,6 +154,23 @@ func (d *Dispatcher) handleGetXfrpcTcpService(req json.RawMessage) (interface{},
 	}
 
 	config := "xfrpc"
+	
+	// Check if the section exists and is of type 'tcp'
+	sections, err := d.uci.GetSections(config, "tcp")
+	if err != nil {
+		return nil, err
+	}
+	found := false
+	for _, sec := range sections {
+		if sec == params.Name {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return nil, fmt.Errorf("tcp service '%s' not found", params.Name)
+	}
+
 	svc := make(map[string]string)
 	svc["name"] = params.Name
 	keys := []string{"enabled", "local_ip", "local_port", "remote_port", "start_time", "end_time"}
@@ -171,11 +188,35 @@ func (d *Dispatcher) handleDelXfrpcTcpService(req json.RawMessage) (interface{},
 	if err := json.Unmarshal(req, &params); err != nil {
 		return nil, err
 	}
-	if params.Name == "" {
-		return nil, fmt.Errorf("service name is required")
-	}
 
 	config := "xfrpc"
+	sections, err := d.uci.GetSections(config, "tcp")
+	if err != nil {
+		return nil, err
+	}
+
+	if params.Name == "" {
+		// Delete all TCP services
+		for _, sec := range sections {
+			_ = d.uci.Delete(config, sec, "")
+		}
+		if err := d.uci.Commit(config); err != nil {
+			return nil, err
+		}
+		return "ok", nil
+	}
+
+	found := false
+	for _, sec := range sections {
+		if sec == params.Name {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return nil, fmt.Errorf("tcp service '%s' not found", params.Name)
+	}
+
 	if err := d.uci.Delete(config, params.Name, ""); err != nil {
 		return nil, err
 	}
@@ -199,6 +240,21 @@ func (d *Dispatcher) handleDisableXfrpcTcpService(req json.RawMessage) (interfac
 	}
 
 	config := "xfrpc"
+	sections, err := d.uci.GetSections(config, "tcp")
+	if err != nil {
+		return nil, err
+	}
+	found := false
+	for _, sec := range sections {
+		if sec == params.Name {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return nil, fmt.Errorf("tcp service '%s' not found", params.Name)
+	}
+
 	if err := d.uci.Set(config, params.Name, "enabled", "0"); err != nil {
 		return nil, err
 	}
@@ -222,3 +278,13 @@ func (d *Dispatcher) handleDisableXfrpcService(req json.RawMessage) (interface{}
 
 	return "ok", nil
 }
+
+func (d *Dispatcher) handleGetAllXfrpcTcpServices(req json.RawMessage) (interface{}, error) {
+	config := "xfrpc"
+	sections, err := d.uci.GetSections(config, "tcp")
+	if err != nil {
+		return nil, err
+	}
+	return sections, nil
+}
+
