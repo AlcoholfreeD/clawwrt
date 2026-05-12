@@ -3,6 +3,7 @@ package handler
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -23,6 +24,18 @@ type XfrpcTcpServiceConfig struct {
 	RemotePort string `json:"remote_port"`
 	StartTime  string `json:"start_time"`
 	EndTime    string `json:"end_time"`
+}
+
+var xfrpcServiceNamePattern = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
+
+func validateXfrpcServiceName(name string) error {
+	if name == "" {
+		return fmt.Errorf("tcp service name is required")
+	}
+	if !xfrpcServiceNamePattern.MatchString(name) {
+		return fmt.Errorf("invalid tcp service name %q: only letters, numbers, and underscore are allowed", name)
+	}
+	return nil
 }
 
 func (d *Dispatcher) handleSetXfrpcCommon(req json.RawMessage) (interface{}, error) {
@@ -72,8 +85,8 @@ func (d *Dispatcher) handleAddXfrpcTcpService(req json.RawMessage) (interface{},
 		return nil, err
 	}
 
-	if cfg.Name == "" {
-		return nil, fmt.Errorf("tcp service name is required")
+	if err := validateXfrpcServiceName(cfg.Name); err != nil {
+		return nil, err
 	}
 
 	config := "xfrpc"
@@ -149,8 +162,8 @@ func (d *Dispatcher) handleGetXfrpcTcpService(req json.RawMessage) (interface{},
 	if err := json.Unmarshal(req, &params); err != nil {
 		return nil, err
 	}
-	if params.Name == "" {
-		return nil, fmt.Errorf("service name is required")
+	if err := validateXfrpcServiceName(params.Name); err != nil {
+		return nil, err
 	}
 
 	config := "xfrpc"
@@ -205,6 +218,9 @@ func (d *Dispatcher) handleDelXfrpcTcpService(req json.RawMessage) (interface{},
 		}
 		return "ok", nil
 	}
+	if err := validateXfrpcServiceName(params.Name); err != nil {
+		return nil, err
+	}
 
 	found := false
 	for _, sec := range sections {
@@ -235,8 +251,8 @@ func (d *Dispatcher) handleDisableXfrpcTcpService(req json.RawMessage) (interfac
 	if err := json.Unmarshal(req, &params); err != nil {
 		return nil, err
 	}
-	if params.Name == "" {
-		return nil, fmt.Errorf("service name is required")
+	if err := validateXfrpcServiceName(params.Name); err != nil {
+		return nil, err
 	}
 
 	config := "xfrpc"
