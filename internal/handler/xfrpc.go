@@ -162,17 +162,31 @@ func (d *Dispatcher) handleGetXfrpcTcpService(req json.RawMessage) (interface{},
 	if err := json.Unmarshal(req, &params); err != nil {
 		return nil, err
 	}
-	if err := validateXfrpcServiceName(params.Name); err != nil {
-		return nil, err
-	}
 
 	config := "xfrpc"
-	
-	// Check if the section exists and is of type 'tcp'
 	sections, err := d.uci.GetSections(config, "tcp")
 	if err != nil {
 		return nil, err
 	}
+	keys := []string{"enabled", "local_ip", "local_port", "remote_port", "start_time", "end_time"}
+
+	if params.Name == "" {
+		services := make([]map[string]string, 0, len(sections))
+		for _, sec := range sections {
+			svc := map[string]string{"name": sec}
+			for _, k := range keys {
+				val, _ := d.uci.Get(config, sec, k)
+				svc[k] = val
+			}
+			services = append(services, svc)
+		}
+		return services, nil
+	}
+
+	if err := validateXfrpcServiceName(params.Name); err != nil {
+		return nil, err
+	}
+
 	found := false
 	for _, sec := range sections {
 		if sec == params.Name {
@@ -186,7 +200,6 @@ func (d *Dispatcher) handleGetXfrpcTcpService(req json.RawMessage) (interface{},
 
 	svc := make(map[string]string)
 	svc["name"] = params.Name
-	keys := []string{"enabled", "local_ip", "local_port", "remote_port", "start_time", "end_time"}
 	for _, k := range keys {
 		val, _ := d.uci.Get(config, params.Name, k)
 		svc[k] = val
