@@ -2,6 +2,7 @@ package config
 
 import (
 	"flag"
+	"fmt"
 	"os"
 	"os/exec"
 	"strconv"
@@ -13,6 +14,9 @@ type Config struct {
 	ServerPort        int
 	WSPath            string
 	UseSSL            bool
+	TLSSkipVerify     bool
+	TLSCAFile         string
+	TLSServerName     string
 	Protocol          string
 	Token             string
 	DeviceID          string
@@ -26,8 +30,9 @@ func New() *Config {
 	return &Config{
 		ServerAddr:        "127.0.0.1",
 		ServerPort:        8001,
-		WSPath:            "/ws/wifidogx",
+		WSPath:            "/ws/clawwrt",
 		UseSSL:            false,
+		TLSSkipVerify:     false,
 		Protocol:          "websocket",
 		HeartbeatInterval: 60,
 		LogLevel:          "info",
@@ -75,6 +80,15 @@ func (c *Config) loadFromUCI() {
 	if val := getUCIOption("main", "use_ssl"); val != "" {
 		c.UseSSL = val == "1" || val == "on" || val == "true"
 	}
+	if val := getUCIOption("main", "tls_skip_verify"); val != "" {
+		c.TLSSkipVerify = val == "1" || val == "on" || val == "true"
+	}
+	if val := getUCIOption("main", "tls_ca_file"); val != "" {
+		c.TLSCAFile = val
+	}
+	if val := getUCIOption("main", "tls_server_name"); val != "" {
+		c.TLSServerName = val
+	}
 	if val := getUCIOption("main", "protocol"); val != "" {
 		c.Protocol = strings.ToLower(val)
 	}
@@ -100,6 +114,9 @@ func (c *Config) loadFromFlags() {
 		serverPort = flag.Int("p", c.ServerPort, "Server Port")
 		wsPath     = flag.String("path", c.WSPath, "WebSocket Path")
 		useSSL     = flag.Bool("ssl", c.UseSSL, "Use SSL")
+		tlsSkip    = flag.Bool("tls-skip-verify", c.TLSSkipVerify, "Skip TLS certificate verification")
+		tlsCAFile  = flag.String("tls-ca-file", c.TLSCAFile, "CA certificate file for TLS verification")
+		tlsServer  = flag.String("tls-server-name", c.TLSServerName, "TLS server name override")
 		protocol   = flag.String("protocol", c.Protocol, "Transport protocol: websocket or mqtt")
 		token      = flag.String("t", c.Token, "Auth Token")
 		deviceID   = flag.String("id", c.DeviceID, "Device ID")
@@ -118,6 +135,9 @@ func (c *Config) loadFromFlags() {
 	c.ServerPort = *serverPort
 	c.WSPath = *wsPath
 	c.UseSSL = *useSSL
+	c.TLSSkipVerify = *tlsSkip
+	c.TLSCAFile = strings.TrimSpace(*tlsCAFile)
+	c.TLSServerName = strings.TrimSpace(*tlsServer)
 	c.Protocol = strings.ToLower(*protocol)
 	c.Token = *token
 	c.DeviceID = *deviceID
@@ -125,6 +145,23 @@ func (c *Config) loadFromFlags() {
 	c.LogLevel = *logLevel
 	c.Daemon = *daemon
 	c.ShowVersion = *version || *versionL
+
+	if err := c.Validate(); err != nil {
+		fmt.Fprintf(os.Stderr, "invalid configuration: %v\n", err)
+		os.Exit(2)
+	}
+}
+
+func (c *Config) Validate() error {
+	if !c.UseSSL {
+		return nil
+	}
+	if c.TLSCAFile != "" {
+		if _, err := os.Stat(c.TLSCAFile); err != nil {
+			return fmt.Errorf("tls_ca_file: %w", err)
+		}
+	}
+	return nil
 }
 
 func getDeviceID() string {

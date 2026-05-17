@@ -6,7 +6,6 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/gorilla/websocket"
 	"github.com/liudf0716/clawwrt/internal/config"
 )
 
@@ -30,7 +29,12 @@ func SendEventOnce(cfg *config.Config, op string, data interface{}) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	conn, _, err := websocket.DefaultDialer.DialContext(ctx, u.String(), nil)
+	dialer, err := newWebSocketDialer(cfg)
+	if err != nil {
+		return err
+	}
+
+	conn, _, err := dialer.DialContext(ctx, u.String(), nil)
 	if err != nil {
 		return fmt.Errorf("connect to %s: %w", u.String(), err)
 	}

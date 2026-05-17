@@ -175,6 +175,9 @@ ClawWRT 的配置来源依次为：
 - `server_port`
 - `ws_path`
 - `use_ssl`
+- `tls_ca_file`
+- `tls_server_name`
+- `tls_skip_verify`
 - `protocol`
 - `token`
 - `device_id`
@@ -187,8 +190,11 @@ UCI 配置示例：
 uci set clawwrt.main=main
 uci set clawwrt.main.server_addr='127.0.0.1'
 uci set clawwrt.main.server_port='8001'
-uci set clawwrt.main.ws_path='/ws/wifidogx'
+uci set clawwrt.main.ws_path='/ws/clawwrt'
 uci set clawwrt.main.use_ssl='0'
+uci set clawwrt.main.tls_ca_file='/etc/ssl/certs/chawrtd-ca.pem'
+uci set clawwrt.main.tls_server_name='gateway.example.com'
+uci set clawwrt.main.tls_skip_verify='0'
 uci set clawwrt.main.protocol='websocket'
 uci set clawwrt.main.token='your-token'
 uci set clawwrt.main.device_id='your-device-id'
@@ -210,7 +216,10 @@ uci commit clawwrt
 ./bin/clawwrt-x86 \
   -a 192.168.1.10 \
   -p 8001 \
-  -path /ws/wifidogx \
+  -path /ws/clawwrt \
+  -ssl \
+  -tls-ca-file /etc/ssl/certs/chawrtd-ca.pem \
+  -tls-server-name gateway.example.com \
   -t your-token \
   -id your-device-id \
   -hb 60 \
@@ -223,6 +232,9 @@ uci commit clawwrt
 - `-p`：服务器端口
 - `-path`：WebSocket 路径
 - `-ssl`：是否启用 TLS
+- `-tls-ca-file`：用于校验证书链的 CA 证书文件
+- `-tls-server-name`：证书校验时使用的 TLS Server Name 覆盖值
+- `-tls-skip-verify`：跳过 TLS 证书校验，仅建议测试环境使用
 - `-t`：认证 token
 - `-id`：设备 ID
 - `-hb`：心跳间隔
@@ -244,6 +256,7 @@ ClawWRT 启动后会：
 
 ## 常见问题
 
+- 如果 WSS 连接失败，请检查 `tls_ca_file`、`tls_server_name` 以及服务端证书是否与主机名匹配
 - 如果连接失败，请检查 `server_addr`、`server_port`、`ws_path`、`use_ssl` 和 `token`
 - 如果运行态控制接口失败，请确认 `/tmp/wdctlx.sock` 是否存在
 - 如果 WiFi 或 VPN 操作失败，请确认路由器上的相关工具是否已安装

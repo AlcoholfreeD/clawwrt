@@ -89,7 +89,12 @@ func (c *WSClient) connect(ctx context.Context) error {
 
 	log.Printf("Connecting to %s...", u.String())
 
-	conn, _, err := websocket.DefaultDialer.DialContext(ctx, u.String(), nil)
+	dialer, err := newWebSocketDialer(c.cfg)
+	if err != nil {
+		return err
+	}
+
+	conn, _, err := dialer.DialContext(ctx, u.String(), nil)
 	if err != nil {
 		return err
 	}

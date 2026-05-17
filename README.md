@@ -175,6 +175,9 @@ Common configuration items:
 - `server_port`
 - `ws_path`
 - `use_ssl`
+- `tls_ca_file`
+- `tls_server_name`
+- `tls_skip_verify`
 - `protocol`
 - `token`
 - `device_id`
@@ -187,8 +190,11 @@ Example UCI configuration:
 uci set clawwrt.main=main
 uci set clawwrt.main.server_addr='127.0.0.1'
 uci set clawwrt.main.server_port='8001'
-uci set clawwrt.main.ws_path='/ws/wifidogx'
+uci set clawwrt.main.ws_path='/ws/clawwrt'
 uci set clawwrt.main.use_ssl='0'
+uci set clawwrt.main.tls_ca_file='/etc/ssl/certs/chawrtd-ca.pem'
+uci set clawwrt.main.tls_server_name='gateway.example.com'
+uci set clawwrt.main.tls_skip_verify='0'
 uci set clawwrt.main.protocol='websocket'
 uci set clawwrt.main.token='your-token'
 uci set clawwrt.main.device_id='your-device-id'
@@ -210,7 +216,10 @@ Or override settings with flags:
 ./bin/clawwrt-x86 \
   -a 192.168.1.10 \
   -p 8001 \
-  -path /ws/wifidogx \
+  -path /ws/clawwrt \
+  -ssl \
+  -tls-ca-file /etc/ssl/certs/chawrtd-ca.pem \
+  -tls-server-name gateway.example.com \
   -t your-token \
   -id your-device-id \
   -hb 60 \
@@ -223,6 +232,9 @@ Common flags:
 - `-p`: server port
 - `-path`: WebSocket path
 - `-ssl`: enable TLS
+- `-tls-ca-file`: CA certificate used to verify the chawrtd certificate
+- `-tls-server-name`: override the TLS Server Name used during certificate verification
+- `-tls-skip-verify`: skip TLS certificate verification (only for testing)
 - `-t`: authentication token
 - `-id`: device ID
 - `-hb`: heartbeat interval
@@ -244,6 +256,7 @@ After startup, ClawWRT will:
 
 ## Troubleshooting
 
+- If WSS connection fails, check `tls_ca_file`, `tls_server_name`, and whether the server certificate matches the hostname
 - If connection fails, check `server_addr`, `server_port`, `ws_path`, `use_ssl`, and `token`
 - If runtime-state control APIs fail, confirm `/tmp/wdctlx.sock` exists
 - If WiFi or VPN actions fail, verify the required tools are installed on the router
