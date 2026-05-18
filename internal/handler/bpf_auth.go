@@ -43,13 +43,16 @@ func isValidBpfJsonTable(table string) bool {
 }
 
 func (d *Dispatcher) handleBpfAdd(req json.RawMessage) (interface{}, error) {
-	var p struct {
-		Table   string `json:"table"`
-		Address string `json:"address"`
+	var payload struct {
+		Data struct {
+			Table   string `json:"table"`
+			Address string `json:"address"`
+		} `json:"data"`
 	}
-	if err := json.Unmarshal(req, &p); err != nil {
+	if err := json.Unmarshal(req, &payload); err != nil {
 		return nil, err
 	}
+	p := payload.Data
 	if !isValidBpfTable(p.Table) {
 		return nil, fmt.Errorf("invalid table: %s", p.Table)
 	}
@@ -58,13 +61,16 @@ func (d *Dispatcher) handleBpfAdd(req json.RawMessage) (interface{}, error) {
 }
 
 func (d *Dispatcher) handleBpfDel(req json.RawMessage) (interface{}, error) {
-	var p struct {
-		Table   string `json:"table"`
-		Address string `json:"address"`
+	var payload struct {
+		Data struct {
+			Table   string `json:"table"`
+			Address string `json:"address"`
+		} `json:"data"`
 	}
-	if err := json.Unmarshal(req, &p); err != nil {
+	if err := json.Unmarshal(req, &payload); err != nil {
 		return nil, err
 	}
+	p := payload.Data
 	if !isValidBpfTable(p.Table) {
 		return nil, fmt.Errorf("invalid table: %s", p.Table)
 	}
@@ -73,12 +79,15 @@ func (d *Dispatcher) handleBpfDel(req json.RawMessage) (interface{}, error) {
 }
 
 func (d *Dispatcher) handleBpfFlush(req json.RawMessage) (interface{}, error) {
-	var p struct {
-		Table string `json:"table"`
+	var payload struct {
+		Data struct {
+			Table string `json:"table"`
+		} `json:"data"`
 	}
-	if err := json.Unmarshal(req, &p); err != nil {
+	if err := json.Unmarshal(req, &payload); err != nil {
 		return nil, err
 	}
+	p := payload.Data
 	if !isValidBpfTable(p.Table) {
 		return nil, fmt.Errorf("invalid table: %s", p.Table)
 	}
@@ -87,12 +96,15 @@ func (d *Dispatcher) handleBpfFlush(req json.RawMessage) (interface{}, error) {
 }
 
 func (d *Dispatcher) handleBpfJson(req json.RawMessage) (interface{}, error) {
-	var p struct {
-		Table string `json:"table"`
+	var payload struct {
+		Data struct {
+			Table string `json:"table"`
+		} `json:"data"`
 	}
-	if err := json.Unmarshal(req, &p); err != nil {
+	if err := json.Unmarshal(req, &payload); err != nil {
 		return nil, err
 	}
+	p := payload.Data
 	if !isValidBpfJsonTable(p.Table) {
 		return nil, fmt.Errorf("invalid table: %s", p.Table)
 	}
@@ -104,15 +116,18 @@ func (d *Dispatcher) handleBpfJson(req json.RawMessage) (interface{}, error) {
 }
 
 func (d *Dispatcher) handleBpfUpdate(req json.RawMessage) (interface{}, error) {
-	var p struct {
-		Table    string `json:"table"`
-		Target   string `json:"target"`
-		Downrate int64  `json:"downrate"`
-		Uprate   int64  `json:"uprate"`
+	var payload struct {
+		Data struct {
+			Table    string `json:"table"`
+			Target   string `json:"target"`
+			Downrate int64  `json:"downrate"`
+			Uprate   int64  `json:"uprate"`
+		} `json:"data"`
 	}
-	if err := json.Unmarshal(req, &p); err != nil {
+	if err := json.Unmarshal(req, &payload); err != nil {
 		return nil, err
 	}
+	p := payload.Data
 	if !isValidBpfUpdateTable(p.Table) {
 		return nil, fmt.Errorf("invalid table: %s", p.Table)
 	}
@@ -121,14 +136,17 @@ func (d *Dispatcher) handleBpfUpdate(req json.RawMessage) (interface{}, error) {
 }
 
 func (d *Dispatcher) handleBpfUpdateAll(req json.RawMessage) (interface{}, error) {
-	var p struct {
-		Table    string `json:"table"`
-		Downrate int64  `json:"downrate"`
-		Uprate   int64  `json:"uprate"`
+	var payload struct {
+		Data struct {
+			Table    string `json:"table"`
+			Downrate int64  `json:"downrate"`
+			Uprate   int64  `json:"uprate"`
+		} `json:"data"`
 	}
-	if err := json.Unmarshal(req, &p); err != nil {
+	if err := json.Unmarshal(req, &payload); err != nil {
 		return nil, err
 	}
+	p := payload.Data
 	if !isValidBpfUpdateTable(p.Table) {
 		return nil, fmt.Errorf("invalid table: %s", p.Table)
 	}
@@ -139,12 +157,15 @@ func (d *Dispatcher) handleBpfUpdateAll(req json.RawMessage) (interface{}, error
 // --- domain.go & trusted_mac.go ---
 
 func (d *Dispatcher) handleSyncTrustedDomain(req json.RawMessage) (interface{}, error) {
-	var p struct {
-		Domains []string `json:"domains"`
+	var payload struct {
+		Data struct {
+			Domains []string `json:"domains"`
+		} `json:"data"`
 	}
-	if err := json.Unmarshal(req, &p); err != nil {
+	if err := json.Unmarshal(req, &payload); err != nil {
 		return nil, err
 	}
+	p := payload.Data
 
 	d.uci.SetList("wifidogx", "common", "trusted_domains", p.Domains)
 	d.uci.Commit("wifidogx")
@@ -157,12 +178,15 @@ func (d *Dispatcher) handleGetTrustedDomains(req json.RawMessage) (interface{}, 
 }
 
 func (d *Dispatcher) handleSyncTrustedWildcardDomains(req json.RawMessage) (interface{}, error) {
-	var p struct {
-		Domains []string `json:"domains"`
+	var payload struct {
+		Data struct {
+			Domains []string `json:"domains"`
+		} `json:"data"`
 	}
-	if err := json.Unmarshal(req, &p); err != nil {
+	if err := json.Unmarshal(req, &payload); err != nil {
 		return nil, err
 	}
+	p := payload.Data
 
 	d.uci.SetList("wifidogx", "common", "trusted_wildcard_domains", p.Domains)
 	d.uci.Commit("wifidogx")
@@ -175,13 +199,16 @@ func (d *Dispatcher) handleGetTrustedWildcardDomains(req json.RawMessage) (inter
 }
 
 func (d *Dispatcher) handleSyncTrustedMac(req json.RawMessage) (interface{}, error) {
-	var p struct {
-		MACs   []string `json:"macs"`
-		Values []string `json:"values"`
+	var payload struct {
+		Data struct {
+			MACs   []string `json:"macs"`
+			Values []string `json:"values"`
+		} `json:"data"`
 	}
-	if err := json.Unmarshal(req, &p); err != nil {
+	if err := json.Unmarshal(req, &payload); err != nil {
 		return nil, err
 	}
+	p := payload.Data
 
 	macs := p.MACs
 	if len(macs) == 0 {
@@ -204,14 +231,16 @@ func (d *Dispatcher) handleGetTrustedMac(req json.RawMessage) (interface{}, erro
 
 func (d *Dispatcher) handleGatewayHeartbeat(req json.RawMessage) (interface{}, error) {
 	var payload struct {
-		Gateway []struct {
-			GwID     string `json:"gw_id"`
-			AuthMode int    `json:"auth_mode"`
-		} `json:"gateway"`
+		Data struct {
+			Gateway []struct {
+				GwID     string `json:"gw_id"`
+				AuthMode int    `json:"auth_mode"`
+			} `json:"gateway"`
+		} `json:"data"`
 	}
 	if err := json.Unmarshal(req, &payload); err == nil {
 		// Update UCI if auth_mode changed (simplified logic)
-		for _, gw := range payload.Gateway {
+		for _, gw := range payload.Data.Gateway {
 			curr, _ := d.uci.Get("clawwrt", "main", "auth_mode")
 			newMode := fmt.Sprintf("%d", gw.AuthMode)
 			if curr != newMode {
@@ -247,12 +276,15 @@ func (d *Dispatcher) handleGetClients(req json.RawMessage) (interface{}, error) 
 }
 
 func (d *Dispatcher) handleGetClientInfo(req json.RawMessage) (interface{}, error) {
-	var p struct {
-		MAC string `json:"mac"`
+	var payload struct {
+		Data struct {
+			MAC string `json:"mac"`
+		} `json:"data"`
 	}
-	if err := json.Unmarshal(req, &p); err != nil {
+	if err := json.Unmarshal(req, &payload); err != nil {
 		return nil, err
 	}
+	p := payload.Data
 	mac := strings.ToLower(strings.TrimSpace(p.MAC))
 	if !d.wdctlx.IsAvailable() {
 		return nil, fmt.Errorf("wdctlx not available")
@@ -273,14 +305,17 @@ func (d *Dispatcher) handleTmpPass(req json.RawMessage) (interface{}, error) {
 }
 
 func (d *Dispatcher) handleAuthClient(req json.RawMessage) (interface{}, error) {
-	var p struct {
-		ClientIP  string `json:"client_ip"`
-		ClientMAC string `json:"client_mac"`
-		Token     string `json:"token"`
+	var outer struct {
+		Data struct {
+			ClientIP  string `json:"client_ip"`
+			ClientMAC string `json:"client_mac"`
+			Token     string `json:"token"`
+		} `json:"data"`
 	}
-	if err := json.Unmarshal(req, &p); err != nil {
+	if err := json.Unmarshal(req, &outer); err != nil {
 		return nil, err
 	}
+	p := outer.Data
 	if p.ClientIP == "" || p.ClientMAC == "" {
 		return nil, fmt.Errorf("missing client_ip or client_mac")
 	}
@@ -308,15 +343,18 @@ func (d *Dispatcher) handleAuthClient(req json.RawMessage) (interface{}, error) 
 
 func (d *Dispatcher) handleKickoffClient(req json.RawMessage) (interface{}, error) {
 	log.Printf("handleKickoffClient: request received: %s", string(req))
-	var p struct {
-		Target    string `json:"target"`
-		ClientIP  string `json:"client_ip"`
-		ClientMAC string `json:"client_mac"`
+	var payload struct {
+		Data struct {
+			Target    string `json:"target"`
+			ClientIP  string `json:"client_ip"`
+			ClientMAC string `json:"client_mac"`
+		} `json:"data"`
 	}
-	if err := json.Unmarshal(req, &p); err != nil {
+	if err := json.Unmarshal(req, &payload); err != nil {
 		log.Printf("handleKickoffClient: unmarshal failed: %v", err)
 		return nil, err
 	}
+	p := payload.Data
 
 	target := p.Target
 	if target == "" {
@@ -356,13 +394,16 @@ func (d *Dispatcher) handleKickoffClient(req json.RawMessage) (interface{}, erro
 }
 
 func (d *Dispatcher) handleTmpPassClient(req json.RawMessage) (interface{}, error) {
-	var p struct {
-		ClientMAC string `json:"client_mac"`
-		Timeout   int    `json:"timeout"`
+	var outer struct {
+		Data struct {
+			ClientMAC string `json:"client_mac"`
+			Timeout   int    `json:"timeout"`
+		} `json:"data"`
 	}
-	if err := json.Unmarshal(req, &p); err != nil {
+	if err := json.Unmarshal(req, &outer); err != nil {
 		return nil, err
 	}
+	p := outer.Data
 	if p.ClientMAC == "" {
 		return nil, fmt.Errorf("missing client_mac")
 	}

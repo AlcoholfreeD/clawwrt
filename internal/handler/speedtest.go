@@ -28,10 +28,13 @@ func (d *Dispatcher) handleGetSpeedtestServers(req json.RawMessage) (interface{}
 }
 
 func (d *Dispatcher) handleRunSpeedtest(req json.RawMessage) (interface{}, error) {
-	var p struct {
-		ServerID string `json:"server_id"`
+	var payload struct {
+		Data struct {
+			ServerID string `json:"server_id"`
+		} `json:"data"`
 	}
-	_ = json.Unmarshal(req, &p)
+	_ = json.Unmarshal(req, &payload)
+	p := payload.Data
 
 	var client = speedtest.New()
 	serverList, err := client.FetchServers()

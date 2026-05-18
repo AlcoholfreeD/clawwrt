@@ -39,10 +39,13 @@ func validateXfrpcServiceName(name string) error {
 }
 
 func (d *Dispatcher) handleSetXfrpcCommon(req json.RawMessage) (interface{}, error) {
-	var cfg XfrpcCommonConfig
-	if err := json.Unmarshal(req, &cfg); err != nil {
+	var payload struct {
+		Data XfrpcCommonConfig `json:"data"`
+	}
+	if err := json.Unmarshal(req, &payload); err != nil {
 		return nil, err
 	}
+	cfg := payload.Data
 
 	config := "xfrpc"
 	section := "common"
@@ -80,10 +83,13 @@ func (d *Dispatcher) handleSetXfrpcCommon(req json.RawMessage) (interface{}, err
 }
 
 func (d *Dispatcher) handleAddXfrpcTcpService(req json.RawMessage) (interface{}, error) {
-	var cfg XfrpcTcpServiceConfig
-	if err := json.Unmarshal(req, &cfg); err != nil {
+	var payload struct {
+		Data XfrpcTcpServiceConfig `json:"data"`
+	}
+	if err := json.Unmarshal(req, &payload); err != nil {
 		return nil, err
 	}
+	cfg := payload.Data
 
 	if err := validateXfrpcServiceName(cfg.Name); err != nil {
 		return nil, err
@@ -156,12 +162,15 @@ func (d *Dispatcher) handleRestartXfrpc(req json.RawMessage) (interface{}, error
 }
 
 func (d *Dispatcher) handleGetXfrpcTcpService(req json.RawMessage) (interface{}, error) {
-	var params struct {
-		Name string `json:"name"`
+	var payload struct {
+		Data struct {
+			Name string `json:"name"`
+		} `json:"data"`
 	}
-	if err := json.Unmarshal(req, &params); err != nil {
+	if err := json.Unmarshal(req, &payload); err != nil {
 		return nil, err
 	}
+	params := payload.Data
 
 	config := "xfrpc"
 	sections, err := d.uci.GetSections(config, "tcp")
@@ -208,12 +217,15 @@ func (d *Dispatcher) handleGetXfrpcTcpService(req json.RawMessage) (interface{},
 }
 
 func (d *Dispatcher) handleDelXfrpcTcpService(req json.RawMessage) (interface{}, error) {
-	var params struct {
-		Name string `json:"name"`
+	var payload struct {
+		Data struct {
+			Name string `json:"name"`
+		} `json:"data"`
 	}
-	if err := json.Unmarshal(req, &params); err != nil {
+	if err := json.Unmarshal(req, &payload); err != nil {
 		return nil, err
 	}
+	params := payload.Data
 
 	config := "xfrpc"
 	sections, err := d.uci.GetSections(config, "tcp")
@@ -258,12 +270,15 @@ func (d *Dispatcher) handleDelXfrpcTcpService(req json.RawMessage) (interface{},
 }
 
 func (d *Dispatcher) handleDisableXfrpcTcpService(req json.RawMessage) (interface{}, error) {
-	var params struct {
-		Name string `json:"name"`
+	var payload struct {
+		Data struct {
+			Name string `json:"name"`
+		} `json:"data"`
 	}
-	if err := json.Unmarshal(req, &params); err != nil {
+	if err := json.Unmarshal(req, &payload); err != nil {
 		return nil, err
 	}
+	params := payload.Data
 	if err := validateXfrpcServiceName(params.Name); err != nil {
 		return nil, err
 	}

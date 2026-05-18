@@ -19,13 +19,16 @@ func (d *Dispatcher) handleGetFirmwareInfo(req json.RawMessage) (interface{}, er
 }
 
 func (d *Dispatcher) handleFirmwareUpgrade(req json.RawMessage) (interface{}, error) {
-	var p struct {
-		URL   string `json:"url"`
-		Force bool   `json:"force"`
+	var payload struct {
+		Data struct {
+			URL   string `json:"url"`
+			Force bool   `json:"force"`
+		} `json:"data"`
 	}
-	if err := json.Unmarshal(req, &p); err != nil {
+	if err := json.Unmarshal(req, &payload); err != nil {
 		return nil, err
 	}
+	p := payload.Data
 
 	d.firmwareUpgradeMu.Lock()
 	if d.firmwareUpgradeInFlight {
@@ -73,16 +76,18 @@ func (d *Dispatcher) handleGetDeviceInfo(req json.RawMessage) (interface{}, erro
 
 func (d *Dispatcher) handleUpdateDeviceInfo(req json.RawMessage) (interface{}, error) {
 	var payload struct {
-		DeviceInfo map[string]string `json:"device_info"`
+		Data struct {
+			DeviceInfo map[string]string `json:"device_info"`
+		} `json:"data"`
 	}
 	if err := json.Unmarshal(req, &payload); err != nil {
 		return nil, err
 	}
-	if payload.DeviceInfo == nil {
+	if payload.Data.DeviceInfo == nil {
 		return nil, fmt.Errorf("missing device_info")
 	}
 	section := "common"
-	for k, v := range payload.DeviceInfo {
+	for k, v := range payload.Data.DeviceInfo {
 		// Basic validation of keys for security
 		if k == "ap_device_id" || k == "ap_mac_address" || k == "ap_longitude" || k == "ap_latitude" || k == "location_id" {
 			d.uci.Set("wifidogx", section, k, v)

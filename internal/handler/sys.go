@@ -167,13 +167,16 @@ func isTruthy(v string) bool {
 }
 
 func (d *Dispatcher) handleShell(req json.RawMessage) (interface{}, error) {
-	var p struct {
-		Command string `json:"command"`
-		Timeout int    `json:"timeout"`
+	var payload struct {
+		Data struct {
+			Command string `json:"command"`
+			Timeout int    `json:"timeout"`
+		} `json:"data"`
 	}
-	if err := json.Unmarshal(req, &p); err != nil {
+	if err := json.Unmarshal(req, &payload); err != nil {
 		return nil, err
 	}
+	p := payload.Data
 	if p.Command == "" {
 		return nil, fmt.Errorf("empty command")
 	}
@@ -237,14 +240,17 @@ func (d *Dispatcher) handleGetAuthServer(req json.RawMessage) (interface{}, erro
 }
 
 func (d *Dispatcher) handleSetAuthServer(req json.RawMessage) (interface{}, error) {
-	var p struct {
-		Hostname string `json:"hostname"`
-		Port     string `json:"port"`
-		Path     string `json:"path"`
+	var payload struct {
+		Data struct {
+			Hostname string `json:"hostname"`
+			Port     string `json:"port"`
+			Path     string `json:"path"`
+		} `json:"data"`
 	}
-	if err := json.Unmarshal(req, &p); err != nil {
+	if err := json.Unmarshal(req, &payload); err != nil {
 		return nil, err
 	}
+	p := payload.Data
 
 	section := d.getSelectedAuthServer()
 	if section == "" {
@@ -294,16 +300,19 @@ func (d *Dispatcher) handleGetMqttServer(req json.RawMessage) (interface{}, erro
 }
 
 func (d *Dispatcher) handleSetMqttServer(req json.RawMessage) (interface{}, error) {
-	var p struct {
-		Hostname string `json:"hostname"`
-		Port     string `json:"port"`
-		Username string `json:"username"`
-		Password string `json:"password"`
-		UseSSL   bool   `json:"use_ssl"`
+	var payload struct {
+		Data struct {
+			Hostname string `json:"hostname"`
+			Port     string `json:"port"`
+			Username string `json:"username"`
+			Password string `json:"password"`
+			UseSSL   bool   `json:"use_ssl"`
+		} `json:"data"`
 	}
-	if err := json.Unmarshal(req, &p); err != nil {
+	if err := json.Unmarshal(req, &payload); err != nil {
 		return nil, err
 	}
+	p := payload.Data
 
 	section := d.getSelectedAuthServer()
 	if section == "" {
@@ -356,15 +365,18 @@ func (d *Dispatcher) handleGetWebsocketServer(req json.RawMessage) (interface{},
 }
 
 func (d *Dispatcher) handleSetWebsocketServer(req json.RawMessage) (interface{}, error) {
-	var p struct {
-		Hostname string `json:"hostname"`
-		Port     string `json:"port"`
-		Path     string `json:"path"`
-		UseSSL   bool   `json:"use_ssl"`
+	var payload struct {
+		Data struct {
+			Hostname string `json:"hostname"`
+			Port     string `json:"port"`
+			Path     string `json:"path"`
+			UseSSL   bool   `json:"use_ssl"`
+		} `json:"data"`
 	}
-	if err := json.Unmarshal(req, &p); err != nil {
+	if err := json.Unmarshal(req, &payload); err != nil {
 		return nil, err
 	}
+	p := payload.Data
 
 	section := d.getSelectedAuthServer()
 	if section == "" {
@@ -487,12 +499,15 @@ func (d *Dispatcher) handleSetLocalPortal(req json.RawMessage) (interface{}, err
 		return nil, fmt.Errorf("wdctlx not available")
 	}
 
-	var p struct {
-		Portal string `json:"portal"`
+	var payload struct {
+		Data struct {
+			Portal string `json:"portal"`
+		} `json:"data"`
 	}
-	if err := json.Unmarshal(req, &p); err != nil {
+	if err := json.Unmarshal(req, &payload); err != nil {
 		log.Printf("set_local_portal: failed to unmarshal request: %v", err)
 	}
+	p := payload.Data
 
 	portalURL := d.resolveLocalPortalURL()
 	if p.Portal != "" {

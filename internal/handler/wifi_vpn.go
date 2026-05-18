@@ -184,13 +184,16 @@ func (d *Dispatcher) handleSetWifiInfo(req json.RawMessage) (interface{}, error)
 }
 
 func (d *Dispatcher) handleScanWifi(req json.RawMessage) (interface{}, error) {
-	var p struct {
-		Band   string `json:"band"`
-		Device string `json:"device"`
+	var payload struct {
+		Data struct {
+			Band   string `json:"band"`
+			Device string `json:"device"`
+		} `json:"data"`
 	}
-	if err := json.Unmarshal(req, &p); err != nil {
+	if err := json.Unmarshal(req, &payload); err != nil {
 		return nil, err
 	}
+	p := payload.Data
 
 	if p.Device == "" {
 		p.Device = d.selectRadioByBand(p.Band)
@@ -279,17 +282,20 @@ func (d *Dispatcher) disableMeshInterfaces() {
 }
 
 func (d *Dispatcher) handleSetWifiRelay(req json.RawMessage) (interface{}, error) {
-	var p struct {
-		SSID       string `json:"ssid"`
-		BSSID      string `json:"bssid"`
-		Key        string `json:"key"`
-		Encryption string `json:"encryption"`
-		Band       string `json:"band"`
-		Apply      *bool  `json:"apply"`
+	var payload struct {
+		Data struct {
+			SSID       string `json:"ssid"`
+			BSSID      string `json:"bssid"`
+			Key        string `json:"key"`
+			Encryption string `json:"encryption"`
+			Band       string `json:"band"`
+			Apply      *bool  `json:"apply"`
+		} `json:"data"`
 	}
-	if err := json.Unmarshal(req, &p); err != nil {
+	if err := json.Unmarshal(req, &payload); err != nil {
 		return nil, err
 	}
+	p := payload.Data
 	if p.SSID == "" {
 		return nil, fmt.Errorf("missing ssid")
 	}
@@ -396,12 +402,15 @@ func (d *Dispatcher) recoverDefaultRoute() bool {
 }
 
 func (d *Dispatcher) handleDeleteWifiRelay(req json.RawMessage) (interface{}, error) {
-	var p struct {
-		Apply *bool `json:"apply"`
+	var payload struct {
+		Data struct {
+			Apply *bool `json:"apply"`
+		} `json:"data"`
 	}
-	if err := json.Unmarshal(req, &p); err != nil && string(req) != "" && string(req) != "null" {
+	if err := json.Unmarshal(req, &payload); err != nil && string(req) != "" && string(req) != "null" {
 		return nil, err
 	}
+	p := payload.Data
 
 	apply := true
 	if p.Apply != nil {

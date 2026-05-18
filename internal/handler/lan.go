@@ -89,15 +89,17 @@ func (d *Dispatcher) handleGetBrLan(req json.RawMessage) (interface{}, error) {
 // will lose their current IP leases. This should only be called when the user
 // has explicitly confirmed the change.
 func (d *Dispatcher) handleSetBrLan(req json.RawMessage) (interface{}, error) {
-	var payload struct {
-		Ipaddr  string `json:"ipaddr"`
-		Netmask string `json:"netmask"`
-		// prefix_len is an alternative to netmask; takes precedence if both provided.
-		PrefixLen *int `json:"prefix_len"`
+	var outer struct {
+		Data struct {
+			Ipaddr    string `json:"ipaddr"`
+			Netmask   string `json:"netmask"`
+			PrefixLen *int   `json:"prefix_len"`
+		} `json:"data"`
 	}
-	if err := json.Unmarshal(req, &payload); err != nil {
+	if err := json.Unmarshal(req, &outer); err != nil {
 		return nil, fmt.Errorf("invalid request: %w", err)
 	}
+	payload := outer.Data
 
 	ipaddr := strings.TrimSpace(payload.Ipaddr)
 	if ipaddr == "" {
