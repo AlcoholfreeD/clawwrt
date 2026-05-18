@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/liudf0716/clawwrt/internal/config"
@@ -27,6 +28,22 @@ func main() {
 	}
 
 	log.Printf("ClawWRT version %s starting...", version.Version)
+	scheme := "ws"
+	if cfg.UseSSL {
+		scheme = "wss"
+	}
+	log.Printf(
+		"ClawWRT transport resolved protocol=%s endpoint=%s://%s:%d%s tls_skip_verify=%t tls_server_name=%q tls_ca_file_set=%t token_set=%t",
+		cfg.Protocol,
+		scheme,
+		cfg.ServerAddr,
+		cfg.ServerPort,
+		cfg.WSPath,
+		cfg.TLSSkipVerify,
+		cfg.TLSServerName,
+		strings.TrimSpace(cfg.TLSCAFile) != "",
+		strings.TrimSpace(cfg.Token) != "",
+	)
 
 	// 2. Initialize components
 	uci := sysutil.NewUCI()

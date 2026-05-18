@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
+	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -87,16 +90,23 @@ func (c *WSClient) connect(ctx context.Context) error {
 		Path:   c.cfg.WSPath,
 	}
 
-	log.Printf("Connecting to %s...", u.String())
+	log.Printf(
+		"Connecting to %s (protocol=%s tls_skip_verify=%t tls_server_name=%q tls_ca_file_set=%t)...",
+		u.String(),
+		c.cfg.Protocol,
+		c.cfg.TLSSkipVerify,
+		c.cfg.TLSServerName,
+		strings.TrimSpace(c.cfg.TLSCAFile) != "",
+	)
 
 	dialer, err := newWebSocketDialer(c.cfg)
 	if err != nil {
 		return err
 	}
 
-	conn, _, err := dialer.DialContext(ctx, u.String(), nil)
+	conn, resp, err := dialer.DialContext(ctx, u.String(), nil)
 	if err != nil {
-		return err
+		return fmt.Errorf("dial websocket %s failed: %w%s", u.String(), err, formatHandshakeResponse(resp))
 	}
 
 	c.conn = conn
@@ -109,6 +119,29 @@ func (c *WSClient) connect(ctx context.Context) error {
 	msg["req_id"] = fmt.Sprintf("%016x", time.Now().UnixNano())
 
 	return c.SendJSON(msg)
+}
+
+func formatHandshakeResponse(resp *http.Response) string {
+	if resp == nil {
+		return ""
+	}
+	defer resp.Body.Close()
+
+	bodySnippet := ""
+	if resp.Body != nil {
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 512))
+		if err == nil {
+			bodySnippet = strings.TrimSpace(string(body))
+			if bodySnippet != "" {
+				bodySnippet = strings.ReplaceAll(bodySnippet, "\n", " ")
+			}
+		}
+	}
+
+	if bodySnippet != "" {
+		return fmt.Sprintf(" (http_status=%d body=%q)", resp.StatusCode, bodySnippet)
+	}
+	return fmt.Sprintf(" (http_status=%d)", resp.StatusCode)
 }
 
 func (c *WSClient) SendJSON(v interface{}) error {
