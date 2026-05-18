@@ -42,6 +42,21 @@ func isValidBpfJsonTable(table string) bool {
 	return isValidBpfTable(table) || table == "sid" || table == "l7"
 }
 
+// normalizeWdctlxResult keeps JSON passthrough behavior but never returns invalid RawMessage.
+func normalizeWdctlxResult(out string) interface{} {
+	trimmed := strings.TrimSpace(out)
+	if trimmed == "" {
+		return map[string]interface{}{"raw": ""}
+	}
+
+	var v interface{}
+	if err := json.Unmarshal([]byte(trimmed), &v); err == nil {
+		return v
+	}
+
+	return map[string]interface{}{"raw": trimmed}
+}
+
 func (d *Dispatcher) handleBpfAdd(req json.RawMessage) (interface{}, error) {
 	var payload struct {
 		Data struct {
@@ -257,7 +272,7 @@ func (d *Dispatcher) handleGatewayHeartbeat(req json.RawMessage) (interface{}, e
 	if err != nil {
 		return nil, err
 	}
-	return json.RawMessage(res), nil
+	return normalizeWdctlxResult(res), nil
 }
 
 func (d *Dispatcher) handleKickoff(req json.RawMessage) (interface{}, error) {
@@ -272,7 +287,7 @@ func (d *Dispatcher) handleGetClients(req json.RawMessage) (interface{}, error) 
 	if err != nil {
 		return nil, err
 	}
-	return json.RawMessage(res), nil
+	return normalizeWdctlxResult(res), nil
 }
 
 func (d *Dispatcher) handleGetClientInfo(req json.RawMessage) (interface{}, error) {
@@ -293,7 +308,7 @@ func (d *Dispatcher) handleGetClientInfo(req json.RawMessage) (interface{}, erro
 	if err != nil {
 		return nil, err
 	}
-	return json.RawMessage(res), nil
+	return normalizeWdctlxResult(res), nil
 }
 
 func (d *Dispatcher) handleAuth(req json.RawMessage) (interface{}, error) {
