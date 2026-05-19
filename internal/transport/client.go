@@ -42,6 +42,7 @@ func NewWSClient(cfg *config.Config, d Dispatcher) *WSClient {
 
 func (c *WSClient) Run(ctx context.Context) error {
 	backoff := 2 * time.Second
+	go c.runHostapdEventWatchers(ctx)
 
 	for {
 		err := c.connect(ctx)
