@@ -169,6 +169,7 @@ func (d *Dispatcher) registerRoutes() {
 }
 
 func (d *Dispatcher) Dispatch(op, reqID string, raw json.RawMessage) ([]byte, error) {
+	log.Printf("dispatcher received command: op=%q reqID=%q raw=%s", op, reqID, string(raw))
 	handler, ok := d.routes[op]
 	if !ok {
 		log.Printf("Unknown op: %s", op)
