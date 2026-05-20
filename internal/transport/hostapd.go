@@ -12,7 +12,8 @@ import (
 	"time"
 )
 
-const hostapdSocketGlob = "/var/run/hostapd/phy*-ap*"
+const hostapdSocketGlob = "/var/run/hostapd/phy*"
+const hostapdGlobalSocket = "/var/run/hostapd/global"
 
 type hostapdEvent struct {
 	op         string
@@ -57,13 +58,17 @@ func discoverHostapdSockets() ([]string, error) {
 		return nil, err
 	}
 
-	sockets := make([]string, 0, len(matches))
+	sockets := make([]string, 0, len(matches)+1)
 	for _, match := range matches {
 		info, statErr := os.Stat(match)
 		if statErr != nil || info.Mode()&os.ModeSocket == 0 {
 			continue
 		}
 		sockets = append(sockets, match)
+	}
+
+	if info, statErr := os.Stat(hostapdGlobalSocket); statErr == nil && info.Mode()&os.ModeSocket != 0 {
+		sockets = append(sockets, hostapdGlobalSocket)
 	}
 
 	return sockets, nil
@@ -96,38 +101,92 @@ func (c *WSClient) watchHostapdSocket(ctx context.Context, socketPath string) {
 }
 
 func (c *WSClient) consumeHostapdSocket(ctx context.Context, socketPath string) error {
-	localPath, cleanup, err := createUnixgramLocalSocket()
+	localPath, cleanup, err := createUnixgramLocalSocket(filepath.Dir(socketPath))
 	if err != nil {
 		return err
 	}
 	defer cleanup()
 
-	laddr := &net.UnixAddr{Name: localPath, Net: "unixgram"}
 	raddr := &net.UnixAddr{Name: socketPath, Net: "unixgram"}
 
-	conn, err := net.DialUnix("unixgram", laddr, raddr)
+	// Use ListenUnixgram to allow receiving replies from potentially different source paths
+	conn, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: localPath, Net: "unixgram"})
 	if err != nil {
-		return fmt.Errorf("dial hostapd socket %s: %w", socketPath, err)
+		return fmt.Errorf("listen on local socket %s: %w", localPath, err)
 	}
 	defer conn.Close()
+
+	// Ensure the socket is accessible by hostapd (running as root/group wifi)
+	_ = os.Chmod(localPath, 0666)
 
 	go func() {
 		<-ctx.Done()
 		_ = conn.Close()
 	}()
 
-	if _, err := conn.Write([]byte("ATTACH")); err != nil {
+	// Send ATTACH command
+	if _, err := conn.WriteToUnix([]byte("ATTACH"), raddr); err != nil {
 		return fmt.Errorf("attach hostapd socket %s: %w", socketPath, err)
 	}
 
 	buf := make([]byte, 4096)
-	if _, err := conn.Read(buf); err != nil {
-		return fmt.Errorf("read hostapd attach reply from %s: %w", socketPath, err)
+	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		return fmt.Errorf("set hostapd attach deadline for %s: %w", socketPath, err)
+	}
+
+	attached := false
+	for {
+		n, from, err := conn.ReadFromUnix(buf)
+		if err != nil {
+			if ne, ok := err.(net.Error); ok && ne.Timeout() {
+				log.Printf("openclaw-wrt: hostapd attach reply timed out socket=%s, continuing to watch for raw events", socketPath)
+				attached = true
+				break
+			}
+			return fmt.Errorf("read hostapd attach reply from %s: %w", socketPath, err)
+		}
+
+		attachReply := strings.TrimSpace(string(buf[:n]))
+		if attachReply == "" {
+			continue
+		}
+
+		if from != nil && from.Name != socketPath {
+			log.Printf("openclaw-wrt: hostapd reply from different path: %s (expected %s)", from.Name, socketPath)
+		}
+
+		if strings.EqualFold(attachReply, "OK") {
+			attached = true
+			break
+		}
+		if strings.HasPrefix(attachReply, "<") {
+			log.Printf("openclaw-wrt: hostapd unsolicited message during attach socket=%s msg=%q", socketPath, attachReply)
+			continue
+		}
+		return fmt.Errorf("unexpected hostapd attach reply from %s: %q", socketPath, attachReply)
+	}
+
+	if !attached {
+		return fmt.Errorf("hostapd attach failed for %s", socketPath)
+	}
+
+	if err := conn.SetReadDeadline(time.Time{}); err != nil {
+		return fmt.Errorf("clear hostapd attach deadline for %s: %w", socketPath, err)
 	}
 
 	for {
-		n, err := conn.Read(buf)
+		if err := conn.SetReadDeadline(time.Now().Add(30 * time.Second)); err != nil {
+			return fmt.Errorf("set hostapd read deadline for %s: %w", socketPath, err)
+		}
+		n, _, err := conn.ReadFromUnix(buf)
 		if err != nil {
+			if ne, ok := err.(net.Error); ok && ne.Timeout() {
+				// Keep-alive check: send a PING to ensure the connection is still alive
+				if _, pingErr := conn.WriteToUnix([]byte("PING"), raddr); pingErr != nil {
+					return fmt.Errorf("hostapd keepalive ping failed on %s: %w", socketPath, pingErr)
+				}
+				continue
+			}
 			return err
 		}
 
@@ -135,6 +194,8 @@ func (c *WSClient) consumeHostapdSocket(ctx context.Context, socketPath string) 
 		if msg == "" {
 			continue
 		}
+
+		log.Printf("openclaw-wrt: hostapd raw event socket=%s msg=%q", socketPath, msg)
 
 		if event, ok := parseHostapdEvent(socketPath, msg); ok {
 			log.Printf("openclaw-wrt: hostapd event socket=%s op=%s mac=%s", socketPath, event.op, event.data["mac"])
@@ -144,7 +205,7 @@ func (c *WSClient) consumeHostapdSocket(ctx context.Context, socketPath string) 
 }
 
 func parseHostapdEvent(socketPath, msg string) (hostapdEvent, bool) {
-	trimmed := strings.TrimSpace(msg)
+	trimmed := stripHostapdEventPrefix(strings.TrimSpace(msg))
 	iface := filepath.Base(socketPath)
 
 	switch {
@@ -183,6 +244,14 @@ func parseHostapdEvent(socketPath, msg string) (hostapdEvent, bool) {
 	}
 }
 
+func stripHostapdEventPrefix(msg string) string {
+	start := strings.Index(msg, ">")
+	if start < 0 || start+1 >= len(msg) {
+		return msg
+	}
+	return strings.TrimSpace(msg[start+1:])
+}
+
 func (c *WSClient) forwardHostapdEvent(ctx context.Context, event hostapdEvent) {
 	const attempts = 5
 	for i := 0; i < attempts; i++ {
@@ -211,19 +280,8 @@ func lastField(s string) string {
 	return f[len(f)-1]
 }
 
-func createUnixgramLocalSocket() (string, func(), error) {
-	tmp, err := os.CreateTemp("", "clawwrt-hostapd-*.sock")
-	if err != nil {
-		return "", func() {}, err
-	}
-	path := tmp.Name()
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(path)
-		return "", func() {}, err
-	}
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-		return "", func() {}, err
-	}
+func createUnixgramLocalSocket(dir string) (string, func(), error) {
+	path := filepath.Join(dir, fmt.Sprintf("wpa_ctrl_%d_%d", os.Getpid(), time.Now().UnixNano()%1000000))
 	cleanup := func() {
 		_ = os.Remove(path)
 	}
