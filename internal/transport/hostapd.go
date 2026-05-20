@@ -67,8 +67,13 @@ func discoverHostapdSockets() ([]string, error) {
 		sockets = append(sockets, match)
 	}
 
-	if info, statErr := os.Stat(hostapdGlobalSocket); statErr == nil && info.Mode()&os.ModeSocket != 0 {
-		sockets = append(sockets, hostapdGlobalSocket)
+	// Prefer per-BSS sockets when they exist. hostapd also mirrors the same
+	// STA events to the global socket, which would otherwise duplicate
+	// client_connected/client_disconnected notifications.
+	if len(sockets) == 0 {
+		if info, statErr := os.Stat(hostapdGlobalSocket); statErr == nil && info.Mode()&os.ModeSocket != 0 {
+			sockets = append(sockets, hostapdGlobalSocket)
+		}
 	}
 
 	return sockets, nil
@@ -194,8 +199,6 @@ func (c *WSClient) consumeHostapdSocket(ctx context.Context, socketPath string) 
 		if msg == "" {
 			continue
 		}
-
-		log.Printf("openclaw-wrt: hostapd raw event socket=%s msg=%q", socketPath, msg)
 
 		if event, ok := parseHostapdEvent(socketPath, msg); ok {
 			log.Printf("openclaw-wrt: hostapd event socket=%s op=%s mac=%s", socketPath, event.op, event.data["mac"])
