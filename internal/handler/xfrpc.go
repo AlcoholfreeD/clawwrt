@@ -47,13 +47,20 @@ func (d *Dispatcher) handleSetXfrpcCommon(req json.RawMessage) (interface{}, err
 	}
 	cfg := payload.Data
 
+	if strings.TrimSpace(cfg.ServerAddr) == "" {
+		return nil, fmt.Errorf("server_addr is required")
+	}
+	if strings.TrimSpace(cfg.ServerPort) == "" {
+		return nil, fmt.Errorf("server_port is required")
+	}
+	if strings.TrimSpace(cfg.Token) == "" {
+		return nil, fmt.Errorf("token is required")
+	}
+
 	config := "xfrpc"
 	section := "common"
 
-	// Ensure section exists (as type 'xfrpc' according to the user's example)
-	// Actually, in UCI 'config xfrpc common' means section type 'xfrpc' and name 'common'
-	// Let's assume we use 'common' as the section name
-	_ = d.uci.Delete(config, section, "")
+	// Ensure section exists. Avoid delete-and-recreate to prevent dropping existing keys on partial failures.
 	err := d.uci.Set(config, section, "", "xfrpc")
 	if err != nil {
 		return nil, fmt.Errorf("failed to create xfrpc common section: %v", err)
