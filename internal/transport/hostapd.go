@@ -213,7 +213,7 @@ func parseHostapdEvent(socketPath, msg string) (hostapdEvent, bool) {
 
 	switch {
 	case strings.Contains(trimmed, "AP-STA-CONNECTED"):
-		mac := lastField(trimmed)
+		mac := hostapdEventMac(trimmed, "AP-STA-CONNECTED")
 		if mac == "" {
 			return hostapdEvent{}, false
 		}
@@ -228,7 +228,7 @@ func parseHostapdEvent(socketPath, msg string) (hostapdEvent, bool) {
 			socketPath: socketPath,
 		}, true
 	case strings.Contains(trimmed, "AP-STA-DISCONNECTED"):
-		mac := lastField(trimmed)
+		mac := hostapdEventMac(trimmed, "AP-STA-DISCONNECTED")
 		if mac == "" {
 			return hostapdEvent{}, false
 		}
@@ -255,6 +255,20 @@ func stripHostapdEventPrefix(msg string) string {
 	return strings.TrimSpace(msg[start+1:])
 }
 
+func hostapdEventMac(trimmed, eventName string) string {
+	fields := strings.Fields(trimmed)
+	for i, field := range fields {
+		if field != eventName {
+			continue
+		}
+		if i+1 >= len(fields) {
+			return ""
+		}
+		return strings.ToLower(fields[i+1])
+	}
+	return ""
+}
+
 func (c *WSClient) forwardHostapdEvent(ctx context.Context, event hostapdEvent) {
 	const attempts = 5
 	for i := 0; i < attempts; i++ {
@@ -273,14 +287,6 @@ func (c *WSClient) forwardHostapdEvent(ctx context.Context, event hostapdEvent) 
 		}
 	}
 	log.Printf("openclaw-wrt: dropping hostapd event socket=%s op=%s after retries", event.socketPath, event.op)
-}
-
-func lastField(s string) string {
-	f := strings.Fields(s)
-	if len(f) == 0 {
-		return ""
-	}
-	return f[len(f)-1]
 }
 
 func createUnixgramLocalSocket(dir string) (string, func(), error) {
