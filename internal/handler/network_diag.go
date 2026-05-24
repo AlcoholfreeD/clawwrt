@@ -1,0 +1,751 @@
+package handler
+
+import (
+	"crypto/rand"
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"net"
+	"sort"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+type dhcpDiagnosePayload struct {
+	Data struct {
+		Interface      string `json:"interface"`
+		DHCPServer     string `json:"dhcp_server"`
+		TimeoutSec     int    `json:"timeout_sec"`
+		ProbeCount     int    `json:"probe_count"`
+		ProbeIntervalM int    `json:"probe_interval_ms"`
+	} `json:"data"`
+}
+
+type dnsDiagnosePayload struct {
+	Data struct {
+		DNSServer      string `json:"dns_server"`
+		Domain         string `json:"domain"`
+		Domains        []string `json:"domains"`
+		TimeoutSec     int    `json:"timeout_sec"`
+		ProbeCount     int    `json:"probe_count"`
+		ProbeIntervalM int    `json:"probe_interval_ms"`
+	} `json:"data"`
+}
+
+var defaultCaptiveDomains = []string{
+	"captive.apple.com",
+	"www.apple.com",
+	"connect.rom.miui.com",
+	"www.msftconnecttest.com",
+	"www.gstatic.com",
+	"www.gstatic.cn",
+	"www.google.cn",
+	"www.qualcomm.cn",
+	"conn1.oppomobile.com",
+	"conn2.oppomobile.com",
+	"connectivitycheck.platform.hicloud.com",
+	"connectivitycheck.cbg-app.huawei.com",
+	"connectivitycheck.gstatic.com",
+	"cp.cloudflare.com",
+	"wifi.vivo.com.cn",
+	"connectivitycheck.platform.hihonorcloud.com",
+}
+
+type latencySummary struct {
+	Count         int     `json:"count"`
+	Success       int     `json:"success"`
+	Failure       int     `json:"failure"`
+	SuccessRate   float64 `json:"success_rate"`
+	AvgLatencyMS  int64   `json:"avg_latency_ms"`
+	MinLatencyMS  int64   `json:"min_latency_ms"`
+	MaxLatencyMS  int64   `json:"max_latency_ms"`
+	P50LatencyMS  int64   `json:"p50_latency_ms"`
+	P95LatencyMS  int64   `json:"p95_latency_ms"`
+}
+
+type probeResult struct {
+	Index       int    `json:"index"`
+	OK          bool   `json:"ok"`
+	ElapsedMS   int64  `json:"elapsed_ms"`
+	Error       string `json:"error,omitempty"`
+	OfferedIP   string `json:"offered_ip,omitempty"`
+	ResolvedIP  string `json:"resolved_ip,omitempty"`
+	DHCPServer  string `json:"dhcp_server,omitempty"`
+	MessageType string `json:"message_type,omitempty"`
+}
+
+func (d *Dispatcher) handleDHCPDiagnose(req json.RawMessage) (interface{}, error) {
+	var payload dhcpDiagnosePayload
+	if err := json.Unmarshal(req, &payload); err != nil {
+		return nil, fmt.Errorf("invalid request: %w", err)
+	}
+
+	iface := strings.TrimSpace(payload.Data.Interface)
+	if iface == "" {
+		iface = "br-lan"
+	}
+
+	dhcpServer := strings.TrimSpace(payload.Data.DHCPServer)
+	if dhcpServer == "" {
+		dhcpServer = "255.255.255.255"
+	}
+	if net.ParseIP(dhcpServer) == nil {
+		return nil, fmt.Errorf("invalid dhcp_server: %q", dhcpServer)
+	}
+
+	timeout := normalizeTimeout(payload.Data.TimeoutSec)
+	probeCount := normalizeProbeCount(payload.Data.ProbeCount)
+	interval := normalizeProbeInterval(payload.Data.ProbeIntervalM)
+
+	started := time.Now()
+	results := make([]probeResult, 0, probeCount)
+	latencies := make([]int64, 0, probeCount)
+	errors := make([]string, 0, probeCount)
+
+	for i := 0; i < probeCount; i++ {
+		dur, offeredIP, serverID, msgType, err := probeDHCPOnce(iface, dhcpServer, timeout)
+		item := probeResult{Index: i + 1, ElapsedMS: dur.Milliseconds()}
+		if err != nil {
+			item.OK = false
+			item.Error = err.Error()
+			errors = append(errors, err.Error())
+		} else {
+			item.OK = true
+			item.OfferedIP = offeredIP
+			item.DHCPServer = serverID
+			item.MessageType = msgType
+			latencies = append(latencies, dur.Milliseconds())
+		}
+		results = append(results, item)
+
+		if i < probeCount-1 {
+			time.Sleep(interval)
+		}
+	}
+
+	summary := buildLatencySummary(probeCount, latencies)
+	diagnosis := buildDHCPDiagnosis(summary, errors)
+
+	return map[string]interface{}{
+		"service":          "dnsmasq_dhcp",
+		"interface":        iface,
+		"target_server":    dhcpServer,
+		"probe_count":      probeCount,
+		"timeout_ms":       timeout.Milliseconds(),
+		"probe_interval_ms": interval.Milliseconds(),
+		"summary":          summary,
+		"diagnosis":        diagnosis,
+		"results":          results,
+		"total_elapsed_ms": time.Since(started).Milliseconds(),
+	}, nil
+}
+
+func (d *Dispatcher) handleDNSDiagnose(req json.RawMessage) (interface{}, error) {
+	var payload dnsDiagnosePayload
+	if err := json.Unmarshal(req, &payload); err != nil {
+		return nil, fmt.Errorf("invalid request: %w", err)
+	}
+
+	dnsServer := strings.TrimSpace(payload.Data.DNSServer)
+	if dnsServer == "" {
+		dnsServer = "127.0.0.1"
+	}
+	if net.ParseIP(dnsServer) == nil {
+		return nil, fmt.Errorf("invalid dns_server: %q", dnsServer)
+	}
+
+	domains := normalizeDNSDomains(payload.Data.Domain, payload.Data.Domains)
+
+	timeout := normalizeTimeout(payload.Data.TimeoutSec)
+	probeCount := normalizeProbeCount(payload.Data.ProbeCount)
+	interval := normalizeProbeInterval(payload.Data.ProbeIntervalM)
+
+	started := time.Now()
+	results := make([]probeResult, 0, probeCount)
+	latencies := make([]int64, 0, probeCount)
+	errors := make([]string, 0, probeCount)
+	byDomainLat := make(map[string][]int64, len(domains))
+	byDomainErr := make(map[string][]string, len(domains))
+
+	for i := 0; i < probeCount; i++ {
+		domain := domains[i%len(domains)]
+		dur, resolvedIP, err := probeDNSOnce(dnsServer, domain, timeout)
+		item := probeResult{Index: i + 1, ElapsedMS: dur.Milliseconds()}
+		if err != nil {
+			item.OK = false
+			item.Error = err.Error()
+			errors = append(errors, err.Error())
+			byDomainErr[domain] = append(byDomainErr[domain], err.Error())
+		} else {
+			item.OK = true
+			item.ResolvedIP = resolvedIP
+			latencies = append(latencies, dur.Milliseconds())
+			byDomainLat[domain] = append(byDomainLat[domain], dur.Milliseconds())
+		}
+		results = append(results, item)
+
+		if i < probeCount-1 {
+			time.Sleep(interval)
+		}
+	}
+
+	summary := buildLatencySummary(probeCount, latencies)
+	diagnosis := buildDNSDiagnosis(summary, errors)
+	perDomainSummary := make(map[string]interface{}, len(domains))
+	for _, domain := range domains {
+		domainSummary := buildLatencySummary(countDomainProbes(domain, domains, probeCount), byDomainLat[domain])
+		perDomainSummary[domain] = map[string]interface{}{
+			"summary":    domainSummary,
+			"diagnosis":  buildDNSDiagnosis(domainSummary, byDomainErr[domain]),
+		}
+	}
+
+	return map[string]interface{}{
+		"service":           "dnsmasq_dns",
+		"target_server":     dnsServer,
+		"domains":           domains,
+		"domain":            domains[0],
+		"probe_count":       probeCount,
+		"timeout_ms":        timeout.Milliseconds(),
+		"probe_interval_ms": interval.Milliseconds(),
+		"summary":           summary,
+		"diagnosis":         diagnosis,
+		"per_domain":        perDomainSummary,
+		"results":           results,
+		"total_elapsed_ms":  time.Since(started).Milliseconds(),
+	}, nil
+}
+
+func normalizeDNSDomains(single string, multiple []string) []string {
+	if len(multiple) > 0 {
+		out := make([]string, 0, len(multiple))
+		seen := make(map[string]struct{}, len(multiple))
+		for _, d := range multiple {
+			d = strings.ToLower(strings.TrimSpace(strings.TrimSuffix(d, ".")))
+			if d == "" {
+				continue
+			}
+			if _, ok := seen[d]; ok {
+				continue
+			}
+			seen[d] = struct{}{}
+			out = append(out, d)
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+
+	if d := strings.ToLower(strings.TrimSpace(strings.TrimSuffix(single, "."))); d != "" {
+		return []string{d}
+	}
+
+	out := make([]string, len(defaultCaptiveDomains))
+	copy(out, defaultCaptiveDomains)
+	return out
+}
+
+func countDomainProbes(domain string, domains []string, total int) int {
+	if len(domains) == 0 || total <= 0 {
+		return 0
+	}
+	count := 0
+	for i := 0; i < total; i++ {
+		if domains[i%len(domains)] == domain {
+			count++
+		}
+	}
+	return count
+}
+
+func normalizeProbeCount(v int) int {
+	if v <= 0 {
+		return 5
+	}
+	if v > 50 {
+		return 50
+	}
+	return v
+}
+
+func normalizeTimeout(v int) time.Duration {
+	timeout := time.Duration(v) * time.Second
+	if timeout <= 0 {
+		timeout = 3 * time.Second
+	}
+	if timeout > 30*time.Second {
+		timeout = 30 * time.Second
+	}
+	return timeout
+}
+
+func normalizeProbeInterval(v int) time.Duration {
+	interval := time.Duration(v) * time.Millisecond
+	if interval < 0 {
+		interval = 0
+	}
+	if interval > 5*time.Second {
+		interval = 5 * time.Second
+	}
+	return interval
+}
+
+func buildLatencySummary(total int, latencies []int64) latencySummary {
+	s := latencySummary{Count: total, Success: len(latencies), Failure: total - len(latencies)}
+	if total > 0 {
+		s.SuccessRate = float64(s.Success) / float64(total)
+	}
+	if len(latencies) == 0 {
+		return s
+	}
+
+	sorted := append([]int64(nil), latencies...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
+
+	var sum int64
+	for _, v := range sorted {
+		sum += v
+	}
+
+	s.MinLatencyMS = sorted[0]
+	s.MaxLatencyMS = sorted[len(sorted)-1]
+	s.AvgLatencyMS = sum / int64(len(sorted))
+	s.P50LatencyMS = percentile(sorted, 50)
+	s.P95LatencyMS = percentile(sorted, 95)
+	return s
+}
+
+func percentile(sorted []int64, p int) int64 {
+	if len(sorted) == 0 {
+		return 0
+	}
+	if p <= 0 {
+		return sorted[0]
+	}
+	if p >= 100 {
+		return sorted[len(sorted)-1]
+	}
+	idx := (len(sorted)-1)*p/100
+	return sorted[idx]
+}
+
+func buildDHCPDiagnosis(summary latencySummary, errs []string) map[string]interface{} {
+	level := "good"
+	note := "dnsmasq DHCP service appears healthy"
+
+	switch {
+	case summary.Success == 0:
+		level = "critical"
+		note = "no DHCP response received; check dnsmasq DHCP bind interface and firewall"
+	case summary.SuccessRate < 0.6:
+		level = "critical"
+		note = "DHCP response success rate is very low"
+	case summary.SuccessRate < 0.9:
+		level = "warning"
+		note = "DHCP response has intermittent timeout/loss"
+	case summary.P95LatencyMS > 800:
+		level = "warning"
+		note = "DHCP latency p95 is high"
+	}
+
+	return map[string]interface{}{
+		"level":            level,
+		"note":             note,
+		"suggestion":       dhcpSuggestion(level),
+		"error_samples":    uniqueStrings(errs, 3),
+		"for_ai_reference": true,
+	}
+}
+
+func buildDNSDiagnosis(summary latencySummary, errs []string) map[string]interface{} {
+	level := "good"
+	note := "dnsmasq DNS service appears healthy"
+
+	switch {
+	case summary.Success == 0:
+		level = "critical"
+		note = "no DNS response received; check dnsmasq DNS listener and upstream reachability"
+	case summary.SuccessRate < 0.7:
+		level = "critical"
+		note = "DNS response success rate is very low"
+	case summary.SuccessRate < 0.95:
+		level = "warning"
+		note = "DNS response has intermittent timeout/loss"
+	case summary.P95LatencyMS > 300:
+		level = "warning"
+		note = "DNS latency p95 is high"
+	}
+
+	return map[string]interface{}{
+		"level":            level,
+		"note":             note,
+		"suggestion":       dnsSuggestion(level),
+		"error_samples":    uniqueStrings(errs, 3),
+		"for_ai_reference": true,
+	}
+}
+
+func dhcpSuggestion(level string) string {
+	switch level {
+	case "critical":
+		return "检查dnsmasq DHCP配置、接口绑定、地址池与防火墙67/UDP转发规则"
+	case "warning":
+		return "检查LAN广播质量、CPU占用和dnsmasq日志中的超时/冲突信息"
+	default:
+		return "当前DHCP性能正常，可结合业务高峰持续观测"
+	}
+}
+
+func dnsSuggestion(level string) string {
+	switch level {
+	case "critical":
+		return "检查dnsmasq监听地址、53/UDP可达性、以及上游DNS连通性"
+	case "warning":
+		return "检查上游DNS质量、缓存命中率和本机负载"
+	default:
+		return "当前DNS性能正常，可周期性采样留档"
+	}
+}
+
+func uniqueStrings(items []string, max int) []string {
+	if max <= 0 {
+		return []string{}
+	}
+	seen := make(map[string]struct{}, len(items))
+	out := make([]string, 0, max)
+	for _, it := range items {
+		it = strings.TrimSpace(it)
+		if it == "" {
+			continue
+		}
+		if _, ok := seen[it]; ok {
+			continue
+		}
+		seen[it] = struct{}{}
+		out = append(out, it)
+		if len(out) >= max {
+			break
+		}
+	}
+	return out
+}
+
+func probeDHCPOnce(ifaceName, serverIP string, timeout time.Duration) (time.Duration, string, string, string, error) {
+	start := time.Now()
+
+	iface, err := net.InterfaceByName(ifaceName)
+	if err != nil {
+		return time.Since(start), "", "", "", fmt.Errorf("interface not found: %w", err)
+	}
+
+	xid := randomBytes(4)
+	chaddr := iface.HardwareAddr
+	if len(chaddr) < 6 {
+		chaddr = randomBytes(6)
+	}
+	if len(chaddr) > 16 {
+		chaddr = chaddr[:16]
+	}
+
+	packet := buildDHCPDiscoverPacket(xid, chaddr)
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: 0})
+	if err != nil {
+		return time.Since(start), "", "", "", fmt.Errorf("listen udp failed: %w", err)
+	}
+	defer conn.Close()
+
+	if err := setSocketBroadcast(conn); err != nil {
+		return time.Since(start), "", "", "", fmt.Errorf("enable broadcast failed: %w", err)
+	}
+
+	target := &net.UDPAddr{IP: net.ParseIP(serverIP).To4(), Port: 67}
+	if target.IP == nil {
+		return time.Since(start), "", "", "", fmt.Errorf("invalid target dhcp server")
+	}
+
+	if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
+		return time.Since(start), "", "", "", fmt.Errorf("set deadline failed: %w", err)
+	}
+
+	if _, err := conn.WriteToUDP(packet, target); err != nil {
+		return time.Since(start), "", "", "", fmt.Errorf("send discover failed: %w", err)
+	}
+
+	buf := make([]byte, 1500)
+	for {
+		n, _, err := conn.ReadFromUDP(buf)
+		if err != nil {
+			return time.Since(start), "", "", "", fmt.Errorf("wait offer timeout/fail: %w", err)
+		}
+		if n < 240 {
+			continue
+		}
+		resp := buf[:n]
+		if resp[0] != 2 {
+			continue
+		}
+		if string(resp[4:8]) != string(xid) {
+			continue
+		}
+
+		msgType, serverID := parseDHCPResponseOptions(resp[240:])
+		if msgType != 2 && msgType != 5 {
+			continue
+		}
+
+		yiaddr := net.IPv4(resp[16], resp[17], resp[18], resp[19]).String()
+		return time.Since(start), yiaddr, serverID, dhcpMessageTypeName(msgType), nil
+	}
+}
+
+func probeDNSOnce(dnsServer, domain string, timeout time.Duration) (time.Duration, string, error) {
+	start := time.Now()
+
+	queryID := binary.BigEndian.Uint16(randomBytes(2))
+	query, err := buildDNSQuery(queryID, domain)
+	if err != nil {
+		return time.Since(start), "", fmt.Errorf("build query failed: %w", err)
+	}
+
+	conn, err := net.DialTimeout("udp", net.JoinHostPort(dnsServer, "53"), timeout)
+	if err != nil {
+		return time.Since(start), "", fmt.Errorf("dial dns failed: %w", err)
+	}
+	defer conn.Close()
+
+	if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
+		return time.Since(start), "", fmt.Errorf("set deadline failed: %w", err)
+	}
+
+	if _, err := conn.Write(query); err != nil {
+		return time.Since(start), "", fmt.Errorf("send query failed: %w", err)
+	}
+
+	buf := make([]byte, 1500)
+	n, err := conn.Read(buf)
+	if err != nil {
+		return time.Since(start), "", fmt.Errorf("read response failed: %w", err)
+	}
+	if n < 12 {
+		return time.Since(start), "", fmt.Errorf("dns response too short")
+	}
+
+	resp := buf[:n]
+	respID := binary.BigEndian.Uint16(resp[0:2])
+	if respID != queryID {
+		return time.Since(start), "", fmt.Errorf("dns response id mismatch")
+	}
+
+	rcode := int(resp[3] & 0x0f)
+	if rcode != 0 {
+		return time.Since(start), "", fmt.Errorf("dns server returned rcode=%d", rcode)
+	}
+
+	if ip, ok := parseFirstARecord(resp); ok {
+		return time.Since(start), ip, nil
+	}
+	return time.Since(start), "", nil
+}
+
+func buildDHCPDiscoverPacket(xid []byte, chaddr []byte) []byte {
+	packet := make([]byte, 240)
+	packet[0] = 1
+	packet[1] = 1
+	packet[2] = 6
+	copy(packet[4:8], xid)
+	binary.BigEndian.PutUint16(packet[10:12], 0x8000)
+	copy(packet[28:28+len(chaddr)], chaddr)
+
+	packet[236] = 99
+	packet[237] = 130
+	packet[238] = 83
+	packet[239] = 99
+
+	hostname := []byte("clawwrt-diag")
+	clientID := append([]byte{1}, chaddr...)
+	options := []byte{
+		53, 1, 1,
+		55, 3, 1, 3, 6,
+	}
+	options = append(options, 12, byte(len(hostname)))
+	options = append(options, hostname...)
+	options = append(options, 61, byte(len(clientID)))
+	options = append(options, clientID...)
+	options = append(options, 255)
+
+	return append(packet, options...)
+}
+
+func parseDHCPResponseOptions(options []byte) (int, string) {
+	msgType := 0
+	serverID := ""
+	for i := 0; i < len(options); {
+		op := options[i]
+		i++
+		if op == 0 {
+			continue
+		}
+		if op == 255 {
+			break
+		}
+		if i >= len(options) {
+			break
+		}
+		l := int(options[i])
+		i++
+		if i+l > len(options) {
+			break
+		}
+		val := options[i : i+l]
+		i += l
+		switch op {
+		case 53:
+			if len(val) == 1 {
+				msgType = int(val[0])
+			}
+		case 54:
+			if len(val) == 4 {
+				serverID = net.IPv4(val[0], val[1], val[2], val[3]).String()
+			}
+		}
+	}
+	return msgType, serverID
+}
+
+func dhcpMessageTypeName(t int) string {
+	switch t {
+	case 2:
+		return "offer"
+	case 5:
+		return "ack"
+	default:
+		return strconv.Itoa(t)
+	}
+}
+
+func setSocketBroadcast(conn *net.UDPConn) error {
+	raw, err := conn.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var sockErr error
+	err = raw.Control(func(fd uintptr) {
+		sockErr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_BROADCAST, 1)
+	})
+	if err != nil {
+		return err
+	}
+	return sockErr
+}
+
+func buildDNSQuery(queryID uint16, domain string) ([]byte, error) {
+	labels := strings.Split(strings.TrimSuffix(domain, "."), ".")
+	if len(labels) == 0 {
+		return nil, fmt.Errorf("empty domain")
+	}
+
+	query := make([]byte, 12)
+	binary.BigEndian.PutUint16(query[0:2], queryID)
+	binary.BigEndian.PutUint16(query[2:4], 0x0100)
+	binary.BigEndian.PutUint16(query[4:6], 1)
+
+	for _, label := range labels {
+		if label == "" {
+			continue
+		}
+		if len(label) > 63 {
+			return nil, fmt.Errorf("label too long")
+		}
+		query = append(query, byte(len(label)))
+		query = append(query, []byte(label)...)
+	}
+	query = append(query, 0)
+
+	qTypeA := make([]byte, 2)
+	qClassIN := make([]byte, 2)
+	binary.BigEndian.PutUint16(qTypeA, 1)
+	binary.BigEndian.PutUint16(qClassIN, 1)
+	query = append(query, qTypeA...)
+	query = append(query, qClassIN...)
+	return query, nil
+}
+
+func parseFirstARecord(resp []byte) (string, bool) {
+	if len(resp) < 12 {
+		return "", false
+	}
+	qdCount := int(binary.BigEndian.Uint16(resp[4:6]))
+	anCount := int(binary.BigEndian.Uint16(resp[6:8]))
+	if anCount == 0 {
+		return "", false
+	}
+
+	offset := 12
+	for i := 0; i < qdCount; i++ {
+		next, ok := skipDNSName(resp, offset)
+		if !ok || next+4 > len(resp) {
+			return "", false
+		}
+		offset = next + 4
+	}
+
+	for i := 0; i < anCount; i++ {
+		next, ok := skipDNSName(resp, offset)
+		if !ok || next+10 > len(resp) {
+			return "", false
+		}
+		offset = next
+		rType := binary.BigEndian.Uint16(resp[offset : offset+2])
+		rClass := binary.BigEndian.Uint16(resp[offset+2 : offset+4])
+		rdLen := int(binary.BigEndian.Uint16(resp[offset+8 : offset+10]))
+		offset += 10
+		if offset+rdLen > len(resp) {
+			return "", false
+		}
+		if rType == 1 && rClass == 1 && rdLen == 4 {
+			ip := net.IPv4(resp[offset], resp[offset+1], resp[offset+2], resp[offset+3]).String()
+			return ip, true
+		}
+		offset += rdLen
+	}
+	return "", false
+}
+
+func skipDNSName(resp []byte, offset int) (int, bool) {
+	if offset >= len(resp) {
+		return 0, false
+	}
+	for {
+		if offset >= len(resp) {
+			return 0, false
+		}
+		l := int(resp[offset])
+		if l == 0 {
+			return offset + 1, true
+		}
+		if l&0xc0 == 0xc0 {
+			if offset+1 >= len(resp) {
+				return 0, false
+			}
+			return offset + 2, true
+		}
+		offset++
+		if offset+l > len(resp) {
+			return 0, false
+		}
+		offset += l
+	}
+}
+
+func randomBytes(n int) []byte {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		now := uint64(time.Now().UnixNano())
+		for i := range b {
+			b[i] = byte(now >> (i * 8))
+		}
+	}
+	return b
+}
