@@ -148,6 +148,8 @@ func (d *Dispatcher) registerRoutes() {
 	d.routes["set_br_lan"] = d.handleSetBrLan
 	d.routes["dhcp_diagnose"] = d.handleDHCPDiagnose
 	d.routes["dns_diagnose"] = d.handleDNSDiagnose
+	d.routes["http_service_diagnose"] = d.handleHTTPServiceDiagnose
+	d.routes["https_service_diagnose"] = d.handleHTTPSServiceDiagnose
 
 	// P2: Auth (wdctlx required)
 	d.routes["gateway_heartbeat"] = d.handleGatewayHeartbeat

@@ -1,10 +1,14 @@
 package handler
 
 import (
+	"context"
+	"crypto/tls"
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"net"
 	"sort"
 	"strconv"
@@ -28,6 +32,17 @@ type dnsDiagnosePayload struct {
 		DNSServer      string `json:"dns_server"`
 		Domain         string `json:"domain"`
 		Domains        []string `json:"domains"`
+		TimeoutSec     int    `json:"timeout_sec"`
+		ProbeCount     int    `json:"probe_count"`
+		ProbeIntervalM int    `json:"probe_interval_ms"`
+	} `json:"data"`
+}
+
+type webDiagnosePayload struct {
+	Data struct {
+		Host           string `json:"host"`
+		Port           int    `json:"port"`
+		Path           string `json:"path"`
 		TimeoutSec     int    `json:"timeout_sec"`
 		ProbeCount     int    `json:"probe_count"`
 		ProbeIntervalM int    `json:"probe_interval_ms"`
@@ -70,10 +85,120 @@ type probeResult struct {
 	OK          bool   `json:"ok"`
 	ElapsedMS   int64  `json:"elapsed_ms"`
 	Error       string `json:"error,omitempty"`
+	TargetURL   string `json:"target_url,omitempty"`
+	StatusCode  int    `json:"status_code,omitempty"`
 	OfferedIP   string `json:"offered_ip,omitempty"`
 	ResolvedIP  string `json:"resolved_ip,omitempty"`
 	DHCPServer  string `json:"dhcp_server,omitempty"`
 	MessageType string `json:"message_type,omitempty"`
+}
+
+func (d *Dispatcher) handleHTTPServiceDiagnose(req json.RawMessage) (interface{}, error) {
+	return d.handleWebServiceDiagnose(req, false)
+}
+
+func (d *Dispatcher) handleHTTPSServiceDiagnose(req json.RawMessage) (interface{}, error) {
+	return d.handleWebServiceDiagnose(req, true)
+}
+
+func (d *Dispatcher) handleWebServiceDiagnose(req json.RawMessage, isHTTPS bool) (interface{}, error) {
+	var payload webDiagnosePayload
+	if err := json.Unmarshal(req, &payload); err != nil {
+		return nil, fmt.Errorf("invalid request: %w", err)
+	}
+
+	host := strings.TrimSpace(payload.Data.Host)
+	if host == "" {
+		host = "127.0.0.1"
+	}
+
+	port := payload.Data.Port
+	if port <= 0 {
+		if isHTTPS {
+			v, _ := d.uci.Get("wifidogx", "common", "gw_https_port")
+			port = atoiDefault(v, 8443)
+		} else {
+			v, _ := d.uci.Get("wifidogx", "common", "gw_port")
+			port = atoiDefault(v, 2060)
+		}
+	}
+	if port < 1 || port > 65535 {
+		return nil, fmt.Errorf("invalid port: %d", port)
+	}
+
+	path := strings.TrimSpace(payload.Data.Path)
+	if path == "" {
+		path = "/"
+	}
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+
+	timeout := normalizeTimeout(payload.Data.TimeoutSec)
+	probeCount := normalizeProbeCount(payload.Data.ProbeCount)
+	interval := normalizeProbeInterval(payload.Data.ProbeIntervalM)
+
+	scheme := "http"
+	if isHTTPS {
+		scheme = "https"
+	}
+	targetURL := fmt.Sprintf("%s://%s:%d%s", scheme, host, port, path)
+
+	transport := &http.Transport{}
+	if isHTTPS {
+		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	}
+	client := &http.Client{
+		Timeout:   timeout,
+		Transport: transport,
+	}
+
+	started := time.Now()
+	results := make([]probeResult, 0, probeCount)
+	latencies := make([]int64, 0, probeCount)
+	errors := make([]string, 0, probeCount)
+
+	for i := 0; i < probeCount; i++ {
+		dur, statusCode, err := probeWebOnce(client, targetURL, timeout)
+		item := probeResult{Index: i + 1, ElapsedMS: dur.Milliseconds(), TargetURL: targetURL}
+		if err != nil {
+			item.OK = false
+			item.Error = err.Error()
+			errors = append(errors, err.Error())
+		} else {
+			item.OK = true
+			item.StatusCode = statusCode
+			latencies = append(latencies, dur.Milliseconds())
+		}
+		results = append(results, item)
+
+		if i < probeCount-1 {
+			time.Sleep(interval)
+		}
+	}
+
+	summary := buildLatencySummary(probeCount, latencies)
+	diagnosis := buildWebDiagnosis(summary, errors, isHTTPS)
+
+	serviceName := "apfree_wifidog_http"
+	if isHTTPS {
+		serviceName = "apfree_wifidog_https"
+	}
+
+	return map[string]interface{}{
+		"service":           serviceName,
+		"target_url":        targetURL,
+		"host":              host,
+		"port":              port,
+		"path":              path,
+		"probe_count":       probeCount,
+		"timeout_ms":        timeout.Milliseconds(),
+		"probe_interval_ms": interval.Milliseconds(),
+		"summary":           summary,
+		"diagnosis":         diagnosis,
+		"results":           results,
+		"total_elapsed_ms":  time.Since(started).Milliseconds(),
+	}, nil
 }
 
 func (d *Dispatcher) handleDHCPDiagnose(req json.RawMessage) (interface{}, error) {
@@ -387,6 +512,39 @@ func buildDNSDiagnosis(summary latencySummary, errs []string) map[string]interfa
 	}
 }
 
+func buildWebDiagnosis(summary latencySummary, errs []string, isHTTPS bool) map[string]interface{} {
+	level := "good"
+	note := "service latency is healthy"
+
+	scheme := "HTTP"
+	if isHTTPS {
+		scheme = "HTTPS"
+	}
+
+	switch {
+	case summary.Success == 0:
+		level = "critical"
+		note = scheme + " service is unreachable"
+	case summary.SuccessRate < 0.7:
+		level = "critical"
+		note = scheme + " service response success rate is very low"
+	case summary.SuccessRate < 0.95:
+		level = "warning"
+		note = scheme + " service has intermittent timeout/loss"
+	case summary.P95LatencyMS > 1200:
+		level = "warning"
+		note = scheme + " service latency p95 is high"
+	}
+
+	return map[string]interface{}{
+		"level":            level,
+		"note":             note,
+		"suggestion":       webSuggestion(level, isHTTPS),
+		"error_samples":    uniqueStrings(errs, 3),
+		"for_ai_reference": true,
+	}
+}
+
 func dhcpSuggestion(level string) string {
 	switch level {
 	case "critical":
@@ -406,6 +564,22 @@ func dnsSuggestion(level string) string {
 		return "检查上游DNS质量、缓存命中率和本机负载"
 	default:
 		return "当前DNS性能正常，可周期性采样留档"
+	}
+}
+
+func webSuggestion(level string, isHTTPS bool) string {
+	service := "HTTP"
+	if isHTTPS {
+		service = "HTTPS"
+	}
+
+	switch level {
+	case "critical":
+		return "检查apfree-wifidog " + service + "监听端口、进程状态与防火墙放行规则"
+	case "warning":
+		return "检查apfree-wifidog " + service + "线程负载、证书握手(HTTPS)与系统资源占用"
+	default:
+		return "当前apfree-wifidog " + service + "服务性能正常，可持续观测"
 	}
 }
 
@@ -547,6 +721,26 @@ func probeDNSOnce(dnsServer, domain string, timeout time.Duration) (time.Duratio
 		return time.Since(start), ip, nil
 	}
 	return time.Since(start), "", nil
+}
+
+func probeWebOnce(client *http.Client, targetURL string, timeout time.Duration) (time.Duration, int, error) {
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		return time.Since(start), 0, fmt.Errorf("build request failed: %w", err)
+	}
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return time.Since(start), 0, fmt.Errorf("request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	_, _ = io.CopyN(io.Discard, resp.Body, 1024)
+	return time.Since(start), resp.StatusCode, nil
 }
 
 func buildDHCPDiscoverPacket(xid []byte, chaddr []byte) []byte {
