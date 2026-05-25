@@ -10,12 +10,26 @@ import (
 	"io"
 	"net/http"
 	"net"
+	"os"
+	"os/exec"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
+
+var dhcpVirtualIfaceKinds = []string{"macvlan", "ipvlan", "veth"}
+
+var dhcpVirtualIfaceState = struct {
+	mu        sync.Mutex
+	supported map[string]bool
+	known     map[string]bool
+}{
+	supported: make(map[string]bool),
+	known:     make(map[string]bool),
+}
 
 type dhcpDiagnosePayload struct {
 	Data struct {
@@ -459,6 +473,20 @@ func percentile(sorted []int64, p int) int64 {
 func buildDHCPDiagnosis(summary latencySummary, errs []string) map[string]interface{} {
 	level := "good"
 	note := "dnsmasq DHCP service appears healthy"
+	suggestion := dhcpSuggestion(level)
+
+	if hasVirtualIfaceCreationFailure(errs) {
+		level = "critical"
+		note = "DHCP self-probe cannot create a temporary virtual interface on this kernel"
+		suggestion = "当前内核不支持 macvlan/veth，请启用相应内核模块（如 kmod-macvlan 或 kmod-veth）后再执行 DHCP 诊断"
+		return map[string]interface{}{
+			"level":            level,
+			"note":             note,
+			"suggestion":       suggestion,
+			"error_samples":    uniqueStrings(errs, 3),
+			"for_ai_reference": true,
+		}
+	}
 
 	switch {
 	case summary.Success == 0:
@@ -474,14 +502,28 @@ func buildDHCPDiagnosis(summary latencySummary, errs []string) map[string]interf
 		level = "warning"
 		note = "DHCP latency p95 is high"
 	}
+	suggestion = dhcpSuggestion(level)
 
 	return map[string]interface{}{
 		"level":            level,
 		"note":             note,
-		"suggestion":       dhcpSuggestion(level),
+		"suggestion":       suggestion,
 		"error_samples":    uniqueStrings(errs, 3),
 		"for_ai_reference": true,
 	}
+}
+
+func hasVirtualIfaceCreationFailure(errs []string) bool {
+	for _, errText := range errs {
+		text := strings.ToLower(strings.TrimSpace(errText))
+		if strings.Contains(text, "virtual interface creation failed") {
+			return true
+		}
+		if strings.Contains(text, "rtnetlink answers: not supported") {
+			return true
+		}
+	}
+	return false
 }
 
 func buildDNSDiagnosis(summary latencySummary, errs []string) map[string]interface{} {
@@ -609,26 +651,32 @@ func uniqueStrings(items []string, max int) []string {
 func probeDHCPOnce(ifaceName, serverIP string, timeout time.Duration) (time.Duration, string, string, string, error) {
 	start := time.Now()
 
-	iface, err := net.InterfaceByName(ifaceName)
+	tempIfaceName, tempIfaceMAC, cleanup, err := prepareTemporaryDHCPInterface(ifaceName)
 	if err != nil {
-		return time.Since(start), "", "", "", fmt.Errorf("interface not found: %w", err)
+		return time.Since(start), "", "", "", fmt.Errorf("prepare temporary dhcp interface failed: %w", err)
+	}
+	defer cleanup()
+
+	if _, err := net.InterfaceByName(tempIfaceName); err != nil {
+		return time.Since(start), "", "", "", fmt.Errorf("temporary interface not found: %w", err)
 	}
 
 	xid := randomBytes(4)
-	chaddr := iface.HardwareAddr
-	if len(chaddr) < 6 {
-		chaddr = randomBytes(6)
-	}
+	chaddr := tempIfaceMAC
 	if len(chaddr) > 16 {
 		chaddr = chaddr[:16]
 	}
 
 	packet := buildDHCPDiscoverPacket(xid, chaddr)
-	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: 0})
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: 68})
 	if err != nil {
-		return time.Since(start), "", "", "", fmt.Errorf("listen udp failed: %w", err)
+		return time.Since(start), "", "", "", fmt.Errorf("listen udp4 :68 failed (requires root and free DHCP client port): %w", err)
 	}
 	defer conn.Close()
+
+	if err := bindSocketToInterface(conn, tempIfaceName); err != nil {
+		return time.Since(start), "", "", "", fmt.Errorf("bind socket to interface %s failed: %w", tempIfaceName, err)
+	}
 
 	if err := setSocketBroadcast(conn); err != nil {
 		return time.Since(start), "", "", "", fmt.Errorf("enable broadcast failed: %w", err)
@@ -649,9 +697,12 @@ func probeDHCPOnce(ifaceName, serverIP string, timeout time.Duration) (time.Dura
 
 	buf := make([]byte, 1500)
 	for {
-		n, _, err := conn.ReadFromUDP(buf)
+		n, src, err := conn.ReadFromUDP(buf)
 		if err != nil {
-			return time.Since(start), "", "", "", fmt.Errorf("wait offer timeout/fail: %w", err)
+			return time.Since(start), "", "", "", fmt.Errorf("wait offer timeout/fail iface=%s(parent=%s) target=%s: %w", tempIfaceName, ifaceName, target.IP.String(), err)
+		}
+		if src == nil || src.Port != 67 {
+			continue
 		}
 		if n < 240 {
 			continue
@@ -672,6 +723,198 @@ func probeDHCPOnce(ifaceName, serverIP string, timeout time.Duration) (time.Dura
 		yiaddr := net.IPv4(resp[16], resp[17], resp[18], resp[19]).String()
 		return time.Since(start), yiaddr, serverID, dhcpMessageTypeName(msgType), nil
 	}
+}
+
+func prepareTemporaryDHCPInterface(parentIface string) (string, net.HardwareAddr, func(), error) {
+	parentIface = strings.TrimSpace(parentIface)
+	if parentIface == "" {
+		return "", nil, nil, fmt.Errorf("parent interface is empty")
+	}
+
+	if _, err := net.InterfaceByName(parentIface); err != nil {
+		return "", nil, nil, fmt.Errorf("parent interface not found: %w", err)
+	}
+
+	kinds := orderedVirtualInterfaceKinds(parentIface)
+	attemptErrs := make([]string, 0, len(kinds))
+
+	for _, kind := range kinds {
+		name := fmt.Sprintf("dhcpv-%x", randomBytes(3))
+		peerName := fmt.Sprintf("dhcpp-%x", randomBytes(3))
+		mac := randomLocalAdminMAC()
+
+		bindIface, cleanup, err := setupProbeInterface(kind, parentIface, name, peerName, mac)
+		if err == nil {
+			rememberVirtualIfaceSupport(kind, true)
+			return bindIface, mac, cleanup, nil
+		}
+
+		rememberVirtualIfaceSupport(kind, !isVirtualIfaceNotSupportedError(err))
+		attemptErrs = append(attemptErrs, fmt.Sprintf("%s=%v", kind, err))
+	}
+
+	return "", nil, nil, fmt.Errorf("virtual interface creation failed (parent=%s): %s", parentIface, strings.Join(attemptErrs, "; "))
+}
+
+func setupProbeInterface(kind, parentIface, ifaceName, peerName string, mac net.HardwareAddr) (string, func(), error) {
+	switch kind {
+	case "macvlan":
+		return setupMacvlanProbeInterface(parentIface, ifaceName, mac)
+	case "ipvlan":
+		return setupIPvlanProbeInterface(parentIface, ifaceName, mac)
+	case "veth":
+		return setupVethProbeInterface(parentIface, ifaceName, peerName, mac)
+	default:
+		return "", nil, fmt.Errorf("unsupported probe interface kind: %s", kind)
+	}
+}
+
+func orderedVirtualInterfaceKinds(parentIface string) []string {
+	baseKinds := append([]string{}, dhcpVirtualIfaceKinds...)
+	if isBridgeInterface(parentIface) {
+		// Minimal strategy for bridge parents: inject via a bridge-attached veth.
+		// This avoids ambiguous behavior from macvlan/ipvlan on bridge masters.
+		return []string{"veth"}
+	}
+
+	dhcpVirtualIfaceState.mu.Lock()
+	defer dhcpVirtualIfaceState.mu.Unlock()
+
+	ordered := make([]string, 0, len(baseKinds))
+	for _, kind := range baseKinds {
+		if dhcpVirtualIfaceState.known[kind] && dhcpVirtualIfaceState.supported[kind] {
+			ordered = append(ordered, kind)
+		}
+	}
+	for _, kind := range baseKinds {
+		if !dhcpVirtualIfaceState.known[kind] {
+			ordered = append(ordered, kind)
+		}
+	}
+	for _, kind := range baseKinds {
+		if dhcpVirtualIfaceState.known[kind] && !dhcpVirtualIfaceState.supported[kind] {
+			ordered = append(ordered, kind)
+		}
+	}
+	if len(ordered) == 0 {
+		return append([]string{}, baseKinds...)
+	}
+	return ordered
+}
+
+func isBridgeInterface(ifaceName string) bool {
+	ifaceName = strings.TrimSpace(ifaceName)
+	if ifaceName == "" {
+		return false
+	}
+	_, err := os.Stat(fmt.Sprintf("/sys/class/net/%s/bridge", ifaceName))
+	return err == nil
+}
+
+func rememberVirtualIfaceSupport(kind string, supported bool) {
+	dhcpVirtualIfaceState.mu.Lock()
+	dhcpVirtualIfaceState.known[kind] = true
+	dhcpVirtualIfaceState.supported[kind] = supported
+	dhcpVirtualIfaceState.mu.Unlock()
+}
+
+func isVirtualIfaceNotSupportedError(err error) bool {
+	if err == nil {
+		return false
+	}
+	text := strings.ToLower(err.Error())
+	if strings.Contains(text, "not supported") {
+		return true
+	}
+	if strings.Contains(text, "operation not supported") {
+		return true
+	}
+	return false
+}
+
+func setupMacvlanProbeInterface(parentIface, ifaceName string, mac net.HardwareAddr) (string, func(), error) {
+	if output, err := exec.Command("ip", "link", "add", "link", parentIface, "name", ifaceName, "type", "macvlan", "mode", "bridge").CombinedOutput(); err != nil {
+		return "", nil, fmt.Errorf("create macvlan failed: %v output=%s", err, strings.TrimSpace(string(output)))
+	}
+
+	cleanup := func() {
+		_, _ = exec.Command("ip", "link", "del", "dev", ifaceName).CombinedOutput()
+	}
+
+	if output, err := exec.Command("ip", "link", "set", "dev", ifaceName, "address", mac.String()).CombinedOutput(); err != nil {
+		cleanup()
+		return "", nil, fmt.Errorf("set mac on %s failed: %v output=%s", ifaceName, err, strings.TrimSpace(string(output)))
+	}
+
+	if output, err := exec.Command("ip", "link", "set", "dev", ifaceName, "up").CombinedOutput(); err != nil {
+		cleanup()
+		return "", nil, fmt.Errorf("bring up %s failed: %v output=%s", ifaceName, err, strings.TrimSpace(string(output)))
+	}
+
+	return ifaceName, cleanup, nil
+}
+
+func setupIPvlanProbeInterface(parentIface, ifaceName string, mac net.HardwareAddr) (string, func(), error) {
+	if output, err := exec.Command("ip", "link", "add", "link", parentIface, "name", ifaceName, "type", "ipvlan", "mode", "l2").CombinedOutput(); err != nil {
+		return "", nil, fmt.Errorf("create ipvlan failed: %v output=%s", err, strings.TrimSpace(string(output)))
+	}
+
+	cleanup := func() {
+		_, _ = exec.Command("ip", "link", "del", "dev", ifaceName).CombinedOutput()
+	}
+
+	if output, err := exec.Command("ip", "link", "set", "dev", ifaceName, "address", mac.String()).CombinedOutput(); err != nil {
+		cleanup()
+		return "", nil, fmt.Errorf("set mac on %s failed: %v output=%s", ifaceName, err, strings.TrimSpace(string(output)))
+	}
+
+	if output, err := exec.Command("ip", "link", "set", "dev", ifaceName, "up").CombinedOutput(); err != nil {
+		cleanup()
+		return "", nil, fmt.Errorf("bring up %s failed: %v output=%s", ifaceName, err, strings.TrimSpace(string(output)))
+	}
+
+	return ifaceName, cleanup, nil
+}
+
+func setupVethProbeInterface(parentIface, ifaceName, peerName string, mac net.HardwareAddr) (string, func(), error) {
+	if output, err := exec.Command("ip", "link", "add", "name", ifaceName, "type", "veth", "peer", "name", peerName).CombinedOutput(); err != nil {
+		return "", nil, fmt.Errorf("create veth failed: %v output=%s", err, strings.TrimSpace(string(output)))
+	}
+
+	cleanup := func() {
+		_, _ = exec.Command("ip", "link", "del", "dev", ifaceName).CombinedOutput()
+	}
+
+	if output, err := exec.Command("ip", "link", "set", "dev", peerName, "master", parentIface).CombinedOutput(); err != nil {
+		cleanup()
+		return "", nil, fmt.Errorf("attach peer %s to %s failed: %v output=%s", peerName, parentIface, err, strings.TrimSpace(string(output)))
+	}
+
+	if output, err := exec.Command("ip", "link", "set", "dev", peerName, "address", mac.String()).CombinedOutput(); err != nil {
+		cleanup()
+		return "", nil, fmt.Errorf("set mac on peer %s failed: %v output=%s", peerName, err, strings.TrimSpace(string(output)))
+	}
+
+	if output, err := exec.Command("ip", "link", "set", "dev", peerName, "up").CombinedOutput(); err != nil {
+		cleanup()
+		return "", nil, fmt.Errorf("bring up peer %s failed: %v output=%s", peerName, err, strings.TrimSpace(string(output)))
+	}
+
+	if output, err := exec.Command("ip", "link", "set", "dev", ifaceName, "up").CombinedOutput(); err != nil {
+		cleanup()
+		return "", nil, fmt.Errorf("bring up %s failed: %v output=%s", ifaceName, err, strings.TrimSpace(string(output)))
+	}
+
+	// For bridge parents, bind/send on the bridge-attached endpoint so packets
+	// enter the parent bridge broadcast domain directly.
+	return peerName, cleanup, nil
+}
+
+func randomLocalAdminMAC() net.HardwareAddr {
+	mac := randomBytes(6)
+	// Set local-admin bit and clear multicast bit.
+	mac[0] = (mac[0] | 0x02) & 0xfe
+	return net.HardwareAddr(mac)
 }
 
 func probeDNSOnce(dnsServer, domain string, timeout time.Duration) (time.Duration, string, error) {
@@ -832,6 +1075,22 @@ func setSocketBroadcast(conn *net.UDPConn) error {
 		return err
 	}
 	return sockErr
+}
+
+func bindSocketToInterface(conn *net.UDPConn, ifaceName string) error {
+	rawConn, err := conn.SyscallConn()
+	if err != nil {
+		return err
+	}
+
+	var opErr error
+	err = rawConn.Control(func(fd uintptr) {
+		opErr = syscall.SetsockoptString(int(fd), syscall.SOL_SOCKET, syscall.SO_BINDTODEVICE, ifaceName)
+	})
+	if err != nil {
+		return err
+	}
+	return opErr
 }
 
 func buildDNSQuery(queryID uint16, domain string) ([]byte, error) {

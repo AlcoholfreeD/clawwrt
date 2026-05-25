@@ -41,6 +41,60 @@ func TestResolveCLICommand(t *testing.T) {
 			wantPayload: "{}",
 		},
 		{
+			name:        "diagnose dhcp maps to dhcp_diagnose",
+			args:        []string{"diagnose", "dhcp"},
+			wantOp:      "dhcp_diagnose",
+			wantPayload: "{}",
+		},
+		{
+			name:        "diag dns with payload maps to dns_diagnose",
+			args:        []string{"diag", "dns", `{"data":{"dns_server":"127.0.0.1"}}`},
+			wantOp:      "dns_diagnose",
+			wantPayload: `{"data":{"dns_server":"127.0.0.1"}}`,
+		},
+		{
+			name:        "diagnose dhcp supports flag style payload",
+			args:        []string{"diagnose", "dhcp", "--interface", "br-lan", "--probe-count", "3"},
+			wantOp:      "dhcp_diagnose",
+			wantPayload: `{"data":{"interface":"br-lan","probe_count":3}}`,
+		},
+		{
+			name:        "diagnose dns supports repeated domain flags",
+			args:        []string{"diagnose", "dns", "--dns-server", "127.0.0.1", "--domain", "captive.apple.com", "--domain", "www.gstatic.com"},
+			wantOp:      "dns_diagnose",
+			wantPayload: `{"data":{"dns_server":"127.0.0.1","domains":["captive.apple.com","www.gstatic.com"]}}`,
+		},
+		{
+			name:        "direct https shortcut supports flag style payload",
+			args:        []string{"https", "--host", "127.0.0.1", "--port", "8443", "--path", "/"},
+			wantOp:      "https_service_diagnose",
+			wantPayload: `{"data":{"host":"127.0.0.1","path":"/","port":8443}}`,
+		},
+		{
+			name:        "direct http shortcut maps to http_service_diagnose",
+			args:        []string{"http"},
+			wantOp:      "http_service_diagnose",
+			wantPayload: "{}",
+		},
+		{
+			name:        "direct https shortcut keeps explicit payload",
+			args:        []string{"https", `{"data":{"host":"127.0.0.1"}}`},
+			wantOp:      "https_service_diagnose",
+			wantPayload: `{"data":{"host":"127.0.0.1"}}`,
+		},
+		{
+			name:        "direct dhcp shortcut maps to dhcp_diagnose",
+			args:        []string{"dhcp", `{"data":{"interface":"br-lan"}}`},
+			wantOp:      "dhcp_diagnose",
+			wantPayload: `{"data":{"interface":"br-lan"}}`,
+		},
+		{
+			name:        "direct dns shortcut maps to dns_diagnose",
+			args:        []string{"dns"},
+			wantOp:      "dns_diagnose",
+			wantPayload: "{}",
+		},
+		{
 			name:        "generic op keeps explicit payload",
 			args:        []string{"get_status", `{"k":"v"}`},
 			wantOp:      "get_status",
@@ -65,6 +119,31 @@ func TestResolveCLICommand(t *testing.T) {
 		{
 			name:    "unknown xfrpc subcommand returns error",
 			args:    []string{"xfrpc", "unknown"},
+			wantErr: true,
+		},
+		{
+			name:    "missing diagnose subcommand returns error",
+			args:    []string{"diagnose"},
+			wantErr: true,
+		},
+		{
+			name:    "unknown diagnose subcommand returns error",
+			args:    []string{"diagnose", "foo"},
+			wantErr: true,
+		},
+		{
+			name:    "diagnose flag missing value returns error",
+			args:    []string{"diagnose", "http", "--host"},
+			wantErr: true,
+		},
+		{
+			name:    "diagnose unknown flag returns error",
+			args:    []string{"diagnose", "http", "--unknown", "x"},
+			wantErr: true,
+		},
+		{
+			name:    "diagnose integer flag parse error returns error",
+			args:    []string{"diagnose", "http", "--port", "abc"},
 			wantErr: true,
 		},
 		{
