@@ -15,6 +15,8 @@ import (
 const hostapdSocketGlob = "/var/run/hostapd/phy*"
 const hostapdGlobalSocket = "/var/run/hostapd/global"
 
+const hostapdConnectTrackTTL = 2 * time.Minute
+
 type hostapdEvent struct {
 	op         string
 	data       map[string]interface{}
@@ -200,30 +202,66 @@ func (c *WSClient) consumeHostapdSocket(ctx context.Context, socketPath string) 
 			continue
 		}
 
-		if event, ok := parseHostapdEvent(socketPath, msg); ok {
+		if event, ok := c.parseHostapdEvent(socketPath, msg); ok {
 			log.Printf("openclaw-wrt: hostapd event socket=%s op=%s mac=%s", socketPath, event.op, event.data["mac"])
 			go c.forwardHostapdEvent(ctx, event)
 		}
 	}
 }
 
-func parseHostapdEvent(socketPath, msg string) (hostapdEvent, bool) {
+func (c *WSClient) parseHostapdEvent(socketPath, msg string) (hostapdEvent, bool) {
 	trimmed := stripHostapdEventPrefix(strings.TrimSpace(msg))
 	iface := filepath.Base(socketPath)
+	now := time.Now()
 
 	switch {
+	case strings.Contains(trimmed, "IEEE 802.11: authenticated"):
+		mac := hostapdEventMac(trimmed, "STA")
+		if mac == "" {
+			return hostapdEvent{}, false
+		}
+		c.recordHostapdConnectStart(iface, mac, now)
+		return hostapdEvent{}, false
+	case strings.Contains(trimmed, "IEEE 802.11: associated"):
+		mac := hostapdEventMac(trimmed, "STA")
+		if mac == "" {
+			return hostapdEvent{}, false
+		}
+		c.recordHostapdConnectStart(iface, mac, now)
+		return hostapdEvent{}, false
 	case strings.Contains(trimmed, "AP-STA-CONNECTED"):
 		mac := hostapdEventMac(trimmed, "AP-STA-CONNECTED")
 		if mac == "" {
 			return hostapdEvent{}, false
 		}
+		c.recordHostapdConnectStart(iface, mac, now)
+		return hostapdEvent{}, false
+	case strings.Contains(trimmed, "EAPOL-4WAY-HS-COMPLETED"):
+		mac := hostapdEventMac(trimmed, "EAPOL-4WAY-HS-COMPLETED")
+		if mac == "" {
+			return hostapdEvent{}, false
+		}
+
+		startAt, ok := c.popHostapdConnectStart(iface, mac)
+		if !ok {
+			startAt = now
+		}
+		duration := now.Sub(startAt)
+		if duration < 0 {
+			duration = 0
+		}
+
 		return hostapdEvent{
 			op: "client_connected",
 			data: map[string]interface{}{
-				"mac":       strings.ToLower(mac),
-				"interface": iface,
-				"source":    "hostapd",
-				"raw":       trimmed,
+				"mac":                    strings.ToLower(mac),
+				"interface":              iface,
+				"source":                 "hostapd",
+				"raw":                    trimmed,
+				"success_criteria":       "EAPOL-4WAY-HS-COMPLETED",
+				"connect_started_at_ms":  startAt.UnixMilli(),
+				"connect_completed_at_ms": now.UnixMilli(),
+				"connect_duration_ms":    duration.Milliseconds(),
 			},
 			socketPath: socketPath,
 		}, true
@@ -232,19 +270,140 @@ func parseHostapdEvent(socketPath, msg string) (hostapdEvent, bool) {
 		if mac == "" {
 			return hostapdEvent{}, false
 		}
+		c.recordHostapdDisconnectStart(iface, mac, now)
+		c.clearHostapdConnectStart(iface, mac)
+		return hostapdEvent{}, false
+	case strings.Contains(trimmed, "IEEE 802.11: disassociated"):
+		mac := hostapdEventMac(trimmed, "STA")
+		if mac == "" {
+			return hostapdEvent{}, false
+		}
+		c.recordHostapdDisconnectStart(iface, mac, now)
+		return hostapdEvent{}, false
+	case strings.Contains(trimmed, "deauthenticated"):
+		mac := hostapdEventMac(trimmed, "STA")
+		if mac == "" {
+			return hostapdEvent{}, false
+		}
+
+		startAt, ok := c.popHostapdDisconnectStart(iface, mac)
+		if !ok {
+			startAt = now
+		}
+		duration := now.Sub(startAt)
+		if duration < 0 {
+			duration = 0
+		}
+
 		return hostapdEvent{
 			op: "client_disconnected",
 			data: map[string]interface{}{
-				"mac":       strings.ToLower(mac),
-				"interface": iface,
-				"source":    "hostapd",
-				"raw":       trimmed,
+				"mac":                       strings.ToLower(mac),
+				"interface":                 iface,
+				"source":                    "hostapd",
+				"raw":                       trimmed,
+				"success_criteria":          "deauthenticated",
+				"disconnect_started_at_ms":  startAt.UnixMilli(),
+				"disconnect_completed_at_ms": now.UnixMilli(),
+				"disconnect_duration_ms":    duration.Milliseconds(),
 			},
 			socketPath: socketPath,
 		}, true
 	default:
 		return hostapdEvent{}, false
 	}
+}
+
+func (c *WSClient) recordHostapdConnectStart(iface, mac string, startedAt time.Time) {
+	key := hostapdClientKey(iface, mac)
+	if key == "" {
+		return
+	}
+
+	c.hostapdMu.Lock()
+	defer c.hostapdMu.Unlock()
+
+	for existingKey, existingStartedAt := range c.hostapdConnectStarted {
+		if startedAt.Sub(existingStartedAt) > hostapdConnectTrackTTL {
+			delete(c.hostapdConnectStarted, existingKey)
+		}
+	}
+
+	if _, exists := c.hostapdConnectStarted[key]; !exists {
+		c.hostapdConnectStarted[key] = startedAt
+	}
+}
+
+func (c *WSClient) popHostapdConnectStart(iface, mac string) (time.Time, bool) {
+	key := hostapdClientKey(iface, mac)
+	if key == "" {
+		return time.Time{}, false
+	}
+
+	c.hostapdMu.Lock()
+	defer c.hostapdMu.Unlock()
+
+	startedAt, ok := c.hostapdConnectStarted[key]
+	if ok {
+		delete(c.hostapdConnectStarted, key)
+	}
+	return startedAt, ok
+}
+
+func (c *WSClient) clearHostapdConnectStart(iface, mac string) {
+	key := hostapdClientKey(iface, mac)
+	if key == "" {
+		return
+	}
+
+	c.hostapdMu.Lock()
+	delete(c.hostapdConnectStarted, key)
+	c.hostapdMu.Unlock()
+}
+
+func (c *WSClient) recordHostapdDisconnectStart(iface, mac string, startedAt time.Time) {
+	key := hostapdClientKey(iface, mac)
+	if key == "" {
+		return
+	}
+
+	c.hostapdMu.Lock()
+	defer c.hostapdMu.Unlock()
+
+	for existingKey, existingStartedAt := range c.hostapdDisconnectStarted {
+		if startedAt.Sub(existingStartedAt) > hostapdConnectTrackTTL {
+			delete(c.hostapdDisconnectStarted, existingKey)
+		}
+	}
+
+	if _, exists := c.hostapdDisconnectStarted[key]; !exists {
+		c.hostapdDisconnectStarted[key] = startedAt
+	}
+}
+
+func (c *WSClient) popHostapdDisconnectStart(iface, mac string) (time.Time, bool) {
+	key := hostapdClientKey(iface, mac)
+	if key == "" {
+		return time.Time{}, false
+	}
+
+	c.hostapdMu.Lock()
+	defer c.hostapdMu.Unlock()
+
+	startedAt, ok := c.hostapdDisconnectStarted[key]
+	if ok {
+		delete(c.hostapdDisconnectStarted, key)
+	}
+	return startedAt, ok
+}
+
+func hostapdClientKey(iface, mac string) string {
+	iface = strings.TrimSpace(strings.ToLower(iface))
+	mac = strings.TrimSpace(strings.ToLower(mac))
+	if iface == "" || mac == "" {
+		return ""
+	}
+	return iface + "|" + mac
 }
 
 func stripHostapdEventPrefix(msg string) string {
