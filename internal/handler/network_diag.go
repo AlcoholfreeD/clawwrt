@@ -12,12 +12,15 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 var dhcpVirtualIfaceKinds = []string{"macvlan", "ipvlan", "veth"}
@@ -238,13 +241,44 @@ func (d *Dispatcher) handleDHCPDiagnose(req json.RawMessage) (interface{}, error
 	probeCount := normalizeProbeCount(payload.Data.ProbeCount)
 	interval := normalizeProbeInterval(payload.Data.ProbeIntervalM)
 
+	var probeOnce func() (time.Duration, string, string, string, error)
+	var cleanup func()
+
+	if isBridgeInterface(iface) {
+		nsName, hostVeth, nsVeth, nsMAC, nsCleanup, err := prepareDHCPNetns(iface)
+		if err != nil {
+			return nil, fmt.Errorf("prepare dhcp netns failed: %w", err)
+		}
+		cleanup = nsCleanup
+		probeOnce = func() (time.Duration, string, string, string, error) {
+			return withNetworkNamespace(nsName, func() (time.Duration, string, string, string, error) {
+				return runDHCPHandshake(nsVeth, fmt.Sprintf("ns=%s host=%s parent=%s", nsName, hostVeth, iface), dhcpServer, timeout, nsMAC)
+			})
+		}
+	} else {
+		tempIfaceName, tempIfaceMAC, tempCleanup, err := prepareTemporaryDHCPInterface(iface)
+		if err != nil {
+			return nil, fmt.Errorf("prepare temporary dhcp interface failed: %w", err)
+		}
+		cleanup = tempCleanup
+		probeOnce = func() (time.Duration, string, string, string, error) {
+			return runDHCPHandshake(tempIfaceName, iface, dhcpServer, timeout, tempIfaceMAC)
+		}
+	}
+
+	defer cleanup()
+
+	// Warm up one DHCP handshake and ignore its result to reduce first-probe
+	// cold-start jitter in measured samples.
+	_, _, _, _, _ = probeOnce()
+
 	started := time.Now()
 	results := make([]probeResult, 0, probeCount)
 	latencies := make([]int64, 0, probeCount)
 	errors := make([]string, 0, probeCount)
 
 	for i := 0; i < probeCount; i++ {
-		dur, offeredIP, serverID, msgType, err := probeDHCPOnce(iface, dhcpServer, timeout)
+		dur, offeredIP, serverID, msgType, err := probeOnce()
 		item := probeResult{Index: i + 1, ElapsedMS: dur.Milliseconds()}
 		if err != nil {
 			item.OK = false
@@ -649,37 +683,48 @@ func uniqueStrings(items []string, max int) []string {
 }
 
 func probeDHCPOnce(ifaceName, serverIP string, timeout time.Duration) (time.Duration, string, string, string, error) {
-	start := time.Now()
+	if isBridgeInterface(ifaceName) {
+		return probeDHCPOnceViaNetns(ifaceName, serverIP, timeout)
+	}
 
 	tempIfaceName, tempIfaceMAC, cleanup, err := prepareTemporaryDHCPInterface(ifaceName)
 	if err != nil {
-		return time.Since(start), "", "", "", fmt.Errorf("prepare temporary dhcp interface failed: %w", err)
+		return 0, "", "", "", fmt.Errorf("prepare temporary dhcp interface failed: %w", err)
 	}
 	defer cleanup()
 
-	if _, err := net.InterfaceByName(tempIfaceName); err != nil {
-		return time.Since(start), "", "", "", fmt.Errorf("temporary interface not found: %w", err)
+	return runDHCPHandshake(tempIfaceName, ifaceName, serverIP, timeout, tempIfaceMAC)
+}
+
+func probeDHCPOnceViaNetns(parentIface, serverIP string, timeout time.Duration) (time.Duration, string, string, string, error) {
+	if _, err := net.InterfaceByName(parentIface); err != nil {
+		return 0, "", "", "", fmt.Errorf("parent interface not found: %w", err)
+	}
+
+	nsName, hostVeth, nsVeth, nsMAC, cleanup, err := prepareDHCPNetns(parentIface)
+	if err != nil {
+		return 0, "", "", "", fmt.Errorf("prepare dhcp netns failed: %w", err)
+	}
+	defer cleanup()
+
+	return withNetworkNamespace(nsName, func() (time.Duration, string, string, string, error) {
+		return runDHCPHandshake(nsVeth, fmt.Sprintf("ns=%s host=%s parent=%s", nsName, hostVeth, parentIface), serverIP, timeout, nsMAC)
+	})
+}
+
+func runDHCPHandshake(bindIface, ifaceContext, serverIP string, timeout time.Duration, chaddr net.HardwareAddr) (time.Duration, string, string, string, error) {
+	start := time.Now()
+
+	if _, err := net.InterfaceByName(bindIface); err != nil {
+		return time.Since(start), "", "", "", fmt.Errorf("interface not found: %w", err)
 	}
 
 	xid := randomBytes(4)
-	chaddr := tempIfaceMAC
+	if len(chaddr) < 6 {
+		chaddr = randomLocalAdminMAC()
+	}
 	if len(chaddr) > 16 {
 		chaddr = chaddr[:16]
-	}
-
-	packet := buildDHCPDiscoverPacket(xid, chaddr)
-	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: 68})
-	if err != nil {
-		return time.Since(start), "", "", "", fmt.Errorf("listen udp4 :68 failed (requires root and free DHCP client port): %w", err)
-	}
-	defer conn.Close()
-
-	if err := bindSocketToInterface(conn, tempIfaceName); err != nil {
-		return time.Since(start), "", "", "", fmt.Errorf("bind socket to interface %s failed: %w", tempIfaceName, err)
-	}
-
-	if err := setSocketBroadcast(conn); err != nil {
-		return time.Since(start), "", "", "", fmt.Errorf("enable broadcast failed: %w", err)
 	}
 
 	target := &net.UDPAddr{IP: net.ParseIP(serverIP).To4(), Port: 67}
@@ -687,42 +732,330 @@ func probeDHCPOnce(ifaceName, serverIP string, timeout time.Duration) (time.Dura
 		return time.Since(start), "", "", "", fmt.Errorf("invalid target dhcp server")
 	}
 
-	if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
-		return time.Since(start), "", "", "", fmt.Errorf("set deadline failed: %w", err)
-	}
+	offerDeadline := time.Now().Add(timeout)
 
-	if _, err := conn.WriteToUDP(packet, target); err != nil {
+	packetFD, err := openDHCPPacketSocket(bindIface)
+	if err != nil {
+		return time.Since(start), "", "", "", fmt.Errorf("open packet socket failed: %w", err)
+	}
+	defer unix.Close(packetFD)
+
+	if err := sendDHCPRawPacket(bindIface, chaddr, net.IPv4zero, target.IP, buildDHCPDiscoverPacket(xid, chaddr)); err != nil {
 		return time.Since(start), "", "", "", fmt.Errorf("send discover failed: %w", err)
 	}
 
-	buf := make([]byte, 1500)
-	for {
-		n, src, err := conn.ReadFromUDP(buf)
-		if err != nil {
-			return time.Since(start), "", "", "", fmt.Errorf("wait offer timeout/fail iface=%s(parent=%s) target=%s: %w", tempIfaceName, ifaceName, target.IP.String(), err)
-		}
-		if src == nil || src.Port != 67 {
-			continue
-		}
-		if n < 240 {
-			continue
-		}
-		resp := buf[:n]
-		if resp[0] != 2 {
-			continue
-		}
-		if string(resp[4:8]) != string(xid) {
-			continue
-		}
-
-		msgType, serverID := parseDHCPResponseOptions(resp[240:])
-		if msgType != 2 && msgType != 5 {
-			continue
-		}
-
-		yiaddr := net.IPv4(resp[16], resp[17], resp[18], resp[19]).String()
-		return time.Since(start), yiaddr, serverID, dhcpMessageTypeName(msgType), nil
+	offerIP, serverID, srcIP, err := waitDHCPMessageOnPacketSocket(packetFD, xid, map[int]struct{}{2: {}}, offerDeadline)
+	if err != nil {
+		return time.Since(start), "", "", "", fmt.Errorf("wait offer timeout/fail iface=%s(%s) target=%s: %w", bindIface, ifaceContext, target.IP.String(), err)
 	}
+
+	serverForRequest := net.ParseIP(serverID).To4()
+	if serverForRequest == nil {
+		serverForRequest = srcIP
+	}
+	reqIP := net.ParseIP(offerIP).To4()
+	if reqIP == nil {
+		return time.Since(start), "", "", "", fmt.Errorf("invalid offered ip %q", offerIP)
+	}
+
+	reqPacket := buildDHCPRequestPacket(xid, chaddr, reqIP, serverForRequest)
+	if err := sendDHCPRawPacket(bindIface, chaddr, net.IPv4zero, target.IP, reqPacket); err != nil {
+		return time.Since(start), offerIP, serverID, "offer", nil
+	}
+
+	ackDeadline := time.Now().Add(timeout)
+	ackIP, ackServerID, _, ackErr := waitDHCPMessageOnPacketSocket(packetFD, xid, map[int]struct{}{5: {}, 6: {}}, ackDeadline)
+	if ackErr != nil {
+		return time.Since(start), offerIP, serverID, "offer", nil
+	}
+	if ackIP == "" {
+		ackIP = offerIP
+	}
+	if ackServerID == "" {
+		ackServerID = serverID
+	}
+	if ackErr == nil && ackServerID == "" {
+		ackServerID = serverID
+	}
+	return time.Since(start), ackIP, ackServerID, "ack", nil
+}
+
+func openDHCPPacketSocket(ifaceName string) (int, error) {
+	iface, err := net.InterfaceByName(ifaceName)
+	if err != nil {
+		return 0, fmt.Errorf("interface lookup failed: %w", err)
+	}
+
+	fd, err := unix.Socket(unix.AF_PACKET, unix.SOCK_RAW, int(htons(unix.ETH_P_ALL)))
+	if err != nil {
+		return 0, fmt.Errorf("open packet socket failed: %w", err)
+	}
+
+	if err := unix.Bind(fd, &unix.SockaddrLinklayer{Protocol: htons(unix.ETH_P_ALL), Ifindex: iface.Index}); err != nil {
+		unix.Close(fd)
+		return 0, fmt.Errorf("bind packet socket failed: %w", err)
+	}
+
+	return fd, nil
+}
+
+func waitDHCPMessageOnPacketSocket(fd int, xid []byte, acceptTypes map[int]struct{}, deadline time.Time) (string, string, net.IP, error) {
+
+	buf := make([]byte, 2048)
+	for {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return "", "", nil, fmt.Errorf("i/o timeout")
+		}
+		tv := unix.NsecToTimeval(remaining.Nanoseconds())
+		if err := unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &tv); err != nil {
+			return "", "", nil, fmt.Errorf("set packet socket timeout failed: %w", err)
+		}
+
+		n, _, err := unix.Recvfrom(fd, buf, 0)
+		if err != nil {
+			if err == unix.EAGAIN || err == unix.EWOULDBLOCK {
+				continue
+			}
+			return "", "", nil, err
+		}
+
+		yiaddr, serverID, msgType, srcIP, ok := parseDHCPFromIPv4Frame(buf[:n], xid)
+		if !ok {
+			continue
+		}
+		if _, ok := acceptTypes[msgType]; !ok {
+			continue
+		}
+		return yiaddr, serverID, srcIP, nil
+	}
+}
+
+func sendDHCPRawPacket(ifaceName string, srcMAC net.HardwareAddr, srcIP net.IP, dstIP net.IP, dhcpPayload []byte) error {
+	iface, err := net.InterfaceByName(ifaceName)
+	if err != nil {
+		return fmt.Errorf("interface lookup failed: %w", err)
+	}
+
+	if len(srcMAC) < 6 {
+		return fmt.Errorf("source mac too short")
+	}
+
+	dstMAC := net.HardwareAddr{0xff, 0xff, 0xff, 0xff, 0xff, 0xff}
+	frame := buildDHCPIPv4EthernetFrame(srcMAC[:6], dstMAC, srcIP.To4(), dstIP.To4(), dhcpPayload)
+
+	fd, err := unix.Socket(unix.AF_PACKET, unix.SOCK_RAW, int(htons(unix.ETH_P_IP)))
+	if err != nil {
+		return fmt.Errorf("open packet socket failed: %w", err)
+	}
+	defer unix.Close(fd)
+
+	addr := &unix.SockaddrLinklayer{
+		Protocol: htons(unix.ETH_P_IP),
+		Ifindex:  iface.Index,
+		Halen:    6,
+	}
+	copy(addr.Addr[:], dstMAC)
+
+	if err := unix.Sendto(fd, frame, 0, addr); err != nil {
+		return fmt.Errorf("send packet failed: %w", err)
+	}
+	return nil
+}
+
+func buildDHCPIPv4EthernetFrame(srcMAC, dstMAC net.HardwareAddr, srcIP, dstIP net.IP, dhcpPayload []byte) []byte {
+	if srcIP == nil {
+		srcIP = net.IPv4zero
+	}
+	if dstIP == nil {
+		dstIP = net.IPv4bcast
+	}
+
+	udpLen := 8 + len(dhcpPayload)
+	ipLen := 20 + udpLen
+
+	eth := make([]byte, 14)
+	copy(eth[0:6], dstMAC)
+	copy(eth[6:12], srcMAC)
+	binary.BigEndian.PutUint16(eth[12:14], 0x0800)
+
+	ip := make([]byte, 20)
+	ip[0] = 0x45
+	ip[1] = 0x00
+	binary.BigEndian.PutUint16(ip[2:4], uint16(ipLen))
+	binary.BigEndian.PutUint16(ip[4:6], uint16(binary.BigEndian.Uint16(randomBytes(2))))
+	binary.BigEndian.PutUint16(ip[6:8], 0)
+	ip[8] = 64
+	ip[9] = 17
+	copy(ip[12:16], srcIP.To4())
+	copy(ip[16:20], dstIP.To4())
+	binary.BigEndian.PutUint16(ip[10:12], ipv4HeaderChecksum(ip))
+
+	udp := make([]byte, 8)
+	binary.BigEndian.PutUint16(udp[0:2], 68)
+	binary.BigEndian.PutUint16(udp[2:4], 67)
+	binary.BigEndian.PutUint16(udp[4:6], uint16(udpLen))
+	binary.BigEndian.PutUint16(udp[6:8], 0)
+
+	frame := make([]byte, 0, len(eth)+len(ip)+len(udp)+len(dhcpPayload))
+	frame = append(frame, eth...)
+	frame = append(frame, ip...)
+	frame = append(frame, udp...)
+	frame = append(frame, dhcpPayload...)
+	return frame
+}
+
+func ipv4HeaderChecksum(header []byte) uint16 {
+	var sum uint32
+	for i := 0; i+1 < len(header); i += 2 {
+		sum += uint32(binary.BigEndian.Uint16(header[i : i+2]))
+	}
+	for (sum >> 16) > 0 {
+		sum = (sum & 0xffff) + (sum >> 16)
+	}
+	return ^uint16(sum)
+}
+
+func parseDHCPFromIPv4Frame(frame []byte, xid []byte) (string, string, int, net.IP, bool) {
+	if len(frame) < 14 {
+		return "", "", 0, nil, false
+	}
+
+	offset := 14
+	etherType := binary.BigEndian.Uint16(frame[12:14])
+	if etherType == 0x8100 || etherType == 0x88a8 {
+		if len(frame) < 18 {
+			return "", "", 0, nil, false
+		}
+		offset = 18
+		etherType = binary.BigEndian.Uint16(frame[16:18])
+	}
+	if etherType != 0x0800 {
+		return "", "", 0, nil, false
+	}
+
+	if len(frame) < offset+20 {
+		return "", "", 0, nil, false
+	}
+	ip := frame[offset:]
+	if (ip[0]>>4) != 4 {
+		return "", "", 0, nil, false
+	}
+	ihl := int(ip[0]&0x0f) * 4
+	if ihl < 20 || len(ip) < ihl+8 {
+		return "", "", 0, nil, false
+	}
+	if ip[9] != 17 {
+		return "", "", 0, nil, false
+	}
+
+	srcIP := net.IPv4(ip[12], ip[13], ip[14], ip[15])
+	udp := ip[ihl:]
+	srcPort := binary.BigEndian.Uint16(udp[0:2])
+	dstPort := binary.BigEndian.Uint16(udp[2:4])
+	if srcPort != 67 || dstPort != 68 {
+		return "", "", 0, nil, false
+	}
+
+	payload := udp[8:]
+	if len(payload) < 240 {
+		return "", "", 0, nil, false
+	}
+	if payload[0] != 2 {
+		return "", "", 0, nil, false
+	}
+	if string(payload[4:8]) != string(xid) {
+		return "", "", 0, nil, false
+	}
+
+	msgType, serverID := parseDHCPResponseOptions(payload[240:])
+	yiaddr := net.IPv4(payload[16], payload[17], payload[18], payload[19]).String()
+	return yiaddr, serverID, msgType, srcIP, true
+}
+
+func htons(v uint16) uint16 {
+	return (v<<8)&0xff00 | v>>8
+}
+
+func withNetworkNamespace(nsName string, fn func() (time.Duration, string, string, string, error)) (time.Duration, string, string, string, error) {
+	origNs, err := os.Open("/proc/self/ns/net")
+	if err != nil {
+		return 0, "", "", "", fmt.Errorf("open current netns failed: %w", err)
+	}
+	defer origNs.Close()
+
+	targetNs, err := os.Open("/var/run/netns/" + nsName)
+	if err != nil {
+		return 0, "", "", "", fmt.Errorf("open target netns %s failed: %w", nsName, err)
+	}
+	defer targetNs.Close()
+
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	if err := unix.Setns(int(targetNs.Fd()), unix.CLONE_NEWNET); err != nil {
+		return 0, "", "", "", fmt.Errorf("setns to %s failed: %w", nsName, err)
+	}
+
+	defer func() {
+		_ = unix.Setns(int(origNs.Fd()), unix.CLONE_NEWNET)
+	}()
+
+	return fn()
+}
+
+func prepareDHCPNetns(parentIface string) (string, string, string, net.HardwareAddr, func(), error) {
+	nsName := fmt.Sprintf("dhcpns-%x", randomBytes(3))
+	hostVeth := fmt.Sprintf("dhcph-%x", randomBytes(3))
+	nsVeth := fmt.Sprintf("dhcpn-%x", randomBytes(3))
+	nsMAC := randomLocalAdminMAC()
+
+	run := func(cmd string, args ...string) error {
+		out, err := exec.Command(cmd, args...).CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("%s %s failed: %v output=%s", cmd, strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+		}
+		return nil
+	}
+
+	cleanup := func() {
+		_, _ = exec.Command("ip", "link", "del", "dev", hostVeth).CombinedOutput()
+		_, _ = exec.Command("ip", "netns", "del", nsName).CombinedOutput()
+	}
+
+	if err := run("ip", "netns", "add", nsName); err != nil {
+		return "", "", "", nil, nil, err
+	}
+	if err := run("ip", "link", "add", "name", hostVeth, "type", "veth", "peer", "name", nsVeth); err != nil {
+		cleanup()
+		return "", "", "", nil, nil, err
+	}
+	if err := run("ip", "link", "set", "dev", hostVeth, "master", parentIface); err != nil {
+		cleanup()
+		return "", "", "", nil, nil, err
+	}
+	if err := run("ip", "link", "set", "dev", hostVeth, "up"); err != nil {
+		cleanup()
+		return "", "", "", nil, nil, err
+	}
+	if err := run("ip", "link", "set", "dev", nsVeth, "netns", nsName); err != nil {
+		cleanup()
+		return "", "", "", nil, nil, err
+	}
+	if err := run("ip", "netns", "exec", nsName, "ip", "link", "set", "dev", "lo", "up"); err != nil {
+		cleanup()
+		return "", "", "", nil, nil, err
+	}
+	if err := run("ip", "netns", "exec", nsName, "ip", "link", "set", "dev", nsVeth, "address", nsMAC.String()); err != nil {
+		cleanup()
+		return "", "", "", nil, nil, err
+	}
+	if err := run("ip", "netns", "exec", nsName, "ip", "link", "set", "dev", nsVeth, "up"); err != nil {
+		cleanup()
+		return "", "", "", nil, nil, err
+	}
+
+	return nsName, hostVeth, nsVeth, nsMAC, cleanup, nil
 }
 
 func prepareTemporaryDHCPInterface(parentIface string) (string, net.HardwareAddr, func(), error) {
@@ -1006,6 +1339,45 @@ func buildDHCPDiscoverPacket(xid []byte, chaddr []byte) []byte {
 		53, 1, 1,
 		55, 3, 1, 3, 6,
 	}
+	options = append(options, 12, byte(len(hostname)))
+	options = append(options, hostname...)
+	options = append(options, 61, byte(len(clientID)))
+	options = append(options, clientID...)
+	options = append(options, 255)
+
+	return append(packet, options...)
+}
+
+func buildDHCPRequestPacket(xid []byte, chaddr []byte, requestedIP net.IP, serverID net.IP) []byte {
+	packet := make([]byte, 240)
+	packet[0] = 1
+	packet[1] = 1
+	packet[2] = 6
+	copy(packet[4:8], xid)
+	binary.BigEndian.PutUint16(packet[10:12], 0x8000)
+	copy(packet[28:28+len(chaddr)], chaddr)
+
+	packet[236] = 99
+	packet[237] = 130
+	packet[238] = 83
+	packet[239] = 99
+
+	hostname := []byte("clawwrt-diag")
+	clientID := append([]byte{1}, chaddr...)
+	options := []byte{
+		53, 1, 3, // DHCPREQUEST
+		55, 3, 1, 3, 6,
+	}
+
+	if requested := requestedIP.To4(); requested != nil {
+		options = append(options, 50, 4)
+		options = append(options, requested...)
+	}
+	if sid := serverID.To4(); sid != nil {
+		options = append(options, 54, 4)
+		options = append(options, sid...)
+	}
+
 	options = append(options, 12, byte(len(hostname)))
 	options = append(options, hostname...)
 	options = append(options, 61, byte(len(clientID)))
