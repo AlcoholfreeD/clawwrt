@@ -95,12 +95,18 @@ type latencySummary struct {
 	MaxLatencyMS  int64   `json:"max_latency_ms"`
 	P50LatencyMS  int64   `json:"p50_latency_ms"`
 	P95LatencyMS  int64   `json:"p95_latency_ms"`
+	AvgLatencyUS  int64   `json:"avg_latency_us"`
+	MinLatencyUS  int64   `json:"min_latency_us"`
+	MaxLatencyUS  int64   `json:"max_latency_us"`
+	P50LatencyUS  int64   `json:"p50_latency_us"`
+	P95LatencyUS  int64   `json:"p95_latency_us"`
 }
 
 type probeResult struct {
 	Index       int    `json:"index"`
 	OK          bool   `json:"ok"`
 	ElapsedMS   int64  `json:"elapsed_ms"`
+	ElapsedUS   int64  `json:"elapsed_us"`
 	Error       string `json:"error,omitempty"`
 	TargetURL   string `json:"target_url,omitempty"`
 	StatusCode  int    `json:"status_code,omitempty"`
@@ -177,7 +183,7 @@ func (d *Dispatcher) handleWebServiceDiagnose(req json.RawMessage, isHTTPS bool)
 
 	for i := 0; i < probeCount; i++ {
 		dur, statusCode, err := probeWebOnce(client, targetURL, timeout)
-		item := probeResult{Index: i + 1, ElapsedMS: dur.Milliseconds(), TargetURL: targetURL}
+		item := probeResult{Index: i + 1, ElapsedMS: dur.Milliseconds(), ElapsedUS: dur.Microseconds(), TargetURL: targetURL}
 		if err != nil {
 			item.OK = false
 			item.Error = err.Error()
@@ -279,7 +285,7 @@ func (d *Dispatcher) handleDHCPDiagnose(req json.RawMessage) (interface{}, error
 
 	for i := 0; i < probeCount; i++ {
 		dur, offeredIP, serverID, msgType, err := probeOnce()
-		item := probeResult{Index: i + 1, ElapsedMS: dur.Milliseconds()}
+		item := probeResult{Index: i + 1, ElapsedMS: dur.Milliseconds(), ElapsedUS: dur.Microseconds()}
 		if err != nil {
 			item.OK = false
 			item.Error = err.Error()
@@ -345,7 +351,7 @@ func (d *Dispatcher) handleDNSDiagnose(req json.RawMessage) (interface{}, error)
 	for i := 0; i < probeCount; i++ {
 		domain := domains[i%len(domains)]
 		dur, resolvedIP, err := probeDNSOnce(dnsServer, domain, timeout)
-		item := probeResult{Index: i + 1, ElapsedMS: dur.Milliseconds()}
+		item := probeResult{Index: i + 1, ElapsedMS: dur.Milliseconds(), ElapsedUS: dur.Microseconds()}
 		if err != nil {
 			item.OK = false
 			item.Error = err.Error()
@@ -487,6 +493,11 @@ func buildLatencySummary(total int, latencies []int64) latencySummary {
 	s.AvgLatencyMS = sum / int64(len(sorted))
 	s.P50LatencyMS = percentile(sorted, 50)
 	s.P95LatencyMS = percentile(sorted, 95)
+	s.MinLatencyUS = s.MinLatencyMS * 1000
+	s.MaxLatencyUS = s.MaxLatencyMS * 1000
+	s.AvgLatencyUS = s.AvgLatencyMS * 1000
+	s.P50LatencyUS = s.P50LatencyMS * 1000
+	s.P95LatencyUS = s.P95LatencyMS * 1000
 	return s
 }
 
