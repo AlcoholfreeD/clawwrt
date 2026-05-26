@@ -561,7 +561,6 @@ func (d *Dispatcher) handleResetWireguardVpn(req json.RawMessage) (interface{}, 
 			d.cleanupStaticRoutesByHosts(endpointHosts)
 		}
 		_ = d.deleteOpenWrtVpnRoutesHotplugScript(iface)
-		_, _ = d.exec.Run("/etc/init.d/network reload >/dev/null 2>&1", 20*time.Second)
 
 		return map[string]interface{}{
 			"interface":    iface,
@@ -580,6 +579,25 @@ func (d *Dispatcher) handleResetWireguardVpn(req json.RawMessage) (interface{}, 
 		"interface":    iface,
 		"flush_routes": flushRoutes,
 		"distro":       "generic",
+	}, nil
+}
+
+func (d *Dispatcher) handleReloadNetworkAsync(req json.RawMessage) (interface{}, error) {
+	if d == nil || d.exec == nil {
+		return nil, fmt.Errorf("executor unavailable")
+	}
+
+	const command = "/etc/init.d/network reload >/dev/null 2>&1"
+	go func() {
+		if _, err := d.exec.Run(command, 20*time.Second); err != nil {
+			log.Printf("reload_network_async failed: %v", err)
+		}
+	}()
+
+	return map[string]interface{}{
+		"scheduled": true,
+		"async":     true,
+		"op":        "reload_network_async",
 	}, nil
 }
 

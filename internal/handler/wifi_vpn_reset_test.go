@@ -5,7 +5,9 @@ import (
 	"errors"
 	"net"
 	"reflect"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/liudf0716/clawwrt/internal/sysutil"
 )
@@ -100,7 +102,6 @@ func TestResetWireguardVpnOpenWrtDeletesHotplugScript(t *testing.T) {
 	expectedCommands := []string{
 		"ifdown wg0 >/dev/null 2>&1",
 		"rm -f " + openWrtVpnRoutesHotplugScriptPath("wg0"),
-		"/etc/init.d/network reload >/dev/null 2>&1",
 	}
 	if !reflect.DeepEqual(runner.commands, expectedCommands) {
 		t.Fatalf("unexpected commands: got %#v want %#v", runner.commands, expectedCommands)
@@ -118,5 +119,89 @@ func TestResetWireguardVpnOpenWrtDeletesHotplugScript(t *testing.T) {
 	}
 	if got := result["distro"]; got != "openwrt" {
 		t.Fatalf("unexpected distro %v", got)
+	}
+}
+
+type blockingRunner struct {
+	mu       sync.Mutex
+	commands []string
+	started  chan struct{}
+	release  chan struct{}
+	once     sync.Once
+}
+
+func newBlockingRunner() *blockingRunner {
+	return &blockingRunner{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+}
+
+func (r *blockingRunner) Run(command string, timeout time.Duration) (string, error) {
+	r.mu.Lock()
+	r.commands = append(r.commands, command)
+	r.mu.Unlock()
+	r.once.Do(func() {
+		close(r.started)
+	})
+	<-r.release
+	return "", nil
+}
+
+func (r *blockingRunner) Commands() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]string, len(r.commands))
+	copy(out, r.commands)
+	return out
+}
+
+func TestReloadNetworkAsyncReturnsBeforeCommandCompletes(t *testing.T) {
+	runner := newBlockingRunner()
+	d := &Dispatcher{exec: runner}
+
+	finished := make(chan struct{})
+	var (
+		response interface{}
+		err      error
+	)
+	go func() {
+		response, err = d.handleReloadNetworkAsync(json.RawMessage(`{}`))
+		close(finished)
+	}()
+
+	select {
+	case <-finished:
+	case <-time.After(200 * time.Millisecond):
+		t.Fatal("handleReloadNetworkAsync blocked waiting for network reload")
+	}
+
+	if err != nil {
+		t.Fatalf("handleReloadNetworkAsync returned error: %v", err)
+	}
+
+	result, ok := response.(map[string]interface{})
+	if !ok {
+		t.Fatalf("unexpected response type %T", response)
+	}
+	if got := result["scheduled"]; got != true {
+		t.Fatalf("unexpected scheduled flag %v", got)
+	}
+	if got := result["async"]; got != true {
+		t.Fatalf("unexpected async flag %v", got)
+	}
+
+	select {
+	case <-runner.started:
+	case <-time.After(time.Second):
+		t.Fatal("background network reload command was not started")
+	}
+
+	close(runner.release)
+
+	commands := runner.Commands()
+	expectedCommands := []string{"/etc/init.d/network reload >/dev/null 2>&1"}
+	if !reflect.DeepEqual(commands, expectedCommands) {
+		t.Fatalf("unexpected commands: got %#v want %#v", commands, expectedCommands)
 	}
 }

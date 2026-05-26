@@ -146,6 +146,8 @@ func (d *Dispatcher) registerRoutes() {
 	d.routes["get_network_interfaces"] = d.handleGetNetworkInterfaces
 	d.routes["get_br_lan"] = d.handleGetBrLan
 	d.routes["set_br_lan"] = d.handleSetBrLan
+	d.routes["reload_network_async"] = d.handleReloadNetworkAsync
+	d.routes["network_reload_async"] = d.handleReloadNetworkAsync
 	d.routes["dhcp_diagnose"] = d.handleDHCPDiagnose
 	d.routes["dns_diagnose"] = d.handleDNSDiagnose
 	d.routes["http_service_diagnose"] = d.handleHTTPServiceDiagnose
