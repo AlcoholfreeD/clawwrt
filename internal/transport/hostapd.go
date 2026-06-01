@@ -203,7 +203,7 @@ func (c *WSClient) consumeHostapdSocket(ctx context.Context, socketPath string) 
 		}
 
 		if event, ok := c.parseHostapdEvent(socketPath, msg); ok {
-			log.Printf("openclaw-wrt: hostapd event socket=%s op=%s mac=%s", socketPath, event.op, event.data["mac"])
+			logHostapdEvent(event)
 			go c.forwardHostapdEvent(ctx, event)
 		}
 	}
@@ -261,6 +261,7 @@ func (c *WSClient) parseHostapdEvent(socketPath, msg string) (hostapdEvent, bool
 				"success_criteria":       "EAPOL-4WAY-HS-COMPLETED",
 				"connect_started_at_ms":  startAt.UnixMilli(),
 				"connect_completed_at_ms": now.UnixMilli(),
+				"connect_duration_us":    duration.Microseconds(),
 				"connect_duration_ms":    duration.Milliseconds(),
 			},
 			socketPath: socketPath,
@@ -272,7 +273,24 @@ func (c *WSClient) parseHostapdEvent(socketPath, msg string) (hostapdEvent, bool
 		}
 		c.recordHostapdDisconnectStart(iface, mac, now)
 		c.clearHostapdConnectStart(iface, mac)
-		return hostapdEvent{}, false
+		if c.wasHostapdDisconnectReported(iface, mac) {
+			return hostapdEvent{}, false
+		}
+		c.recordHostapdDisconnectReported(iface, mac, now)
+		return hostapdEvent{
+			op: "client_disconnected",
+			data: map[string]interface{}{
+				"mac":                      strings.ToLower(mac),
+				"interface":                iface,
+				"source":                   "hostapd",
+				"raw":                      trimmed,
+				"success_criteria":         "AP-STA-DISCONNECTED",
+				"disconnect_started_at_ms":  now.UnixMilli(),
+				"disconnect_completed_at_ms": now.UnixMilli(),
+				"disconnect_duration_ms":    int64(0),
+			},
+			socketPath: socketPath,
+		}, true
 	case strings.Contains(trimmed, "IEEE 802.11: disassociated"):
 		mac := hostapdEventMac(trimmed, "STA")
 		if mac == "" {
@@ -283,6 +301,10 @@ func (c *WSClient) parseHostapdEvent(socketPath, msg string) (hostapdEvent, bool
 	case strings.Contains(trimmed, "deauthenticated"):
 		mac := hostapdEventMac(trimmed, "STA")
 		if mac == "" {
+			return hostapdEvent{}, false
+		}
+		if c.wasHostapdDisconnectReported(iface, mac) {
+			c.clearHostapdDisconnectStart(iface, mac)
 			return hostapdEvent{}, false
 		}
 
@@ -303,9 +325,9 @@ func (c *WSClient) parseHostapdEvent(socketPath, msg string) (hostapdEvent, bool
 				"source":                    "hostapd",
 				"raw":                       trimmed,
 				"success_criteria":          "deauthenticated",
-				"disconnect_started_at_ms":  startAt.UnixMilli(),
+				"disconnect_started_at_ms":   startAt.UnixMilli(),
 				"disconnect_completed_at_ms": now.UnixMilli(),
-				"disconnect_duration_ms":    duration.Milliseconds(),
+				"disconnect_duration_ms":     duration.Milliseconds(),
 			},
 			socketPath: socketPath,
 		}, true
@@ -358,7 +380,48 @@ func (c *WSClient) clearHostapdConnectStart(iface, mac string) {
 
 	c.hostapdMu.Lock()
 	delete(c.hostapdConnectStarted, key)
+	delete(c.hostapdDisconnectReported, key)
 	c.hostapdMu.Unlock()
+}
+
+func (c *WSClient) recordHostapdDisconnectReported(iface, mac string, reportedAt time.Time) {
+	key := hostapdClientKey(iface, mac)
+	if key == "" {
+		return
+	}
+
+	c.hostapdMu.Lock()
+	defer c.hostapdMu.Unlock()
+
+	for existingKey, existingReportedAt := range c.hostapdDisconnectReported {
+		if reportedAt.Sub(existingReportedAt) > hostapdConnectTrackTTL {
+			delete(c.hostapdDisconnectReported, existingKey)
+		}
+	}
+
+	if _, exists := c.hostapdDisconnectReported[key]; !exists {
+		c.hostapdDisconnectReported[key] = reportedAt
+	}
+}
+
+func (c *WSClient) wasHostapdDisconnectReported(iface, mac string) bool {
+	key := hostapdClientKey(iface, mac)
+	if key == "" {
+		return false
+	}
+
+	c.hostapdMu.Lock()
+	defer c.hostapdMu.Unlock()
+
+	reportedAt, ok := c.hostapdDisconnectReported[key]
+	if !ok {
+		return false
+	}
+	if time.Since(reportedAt) > hostapdConnectTrackTTL {
+		delete(c.hostapdDisconnectReported, key)
+		return false
+	}
+	return true
 }
 
 func (c *WSClient) recordHostapdDisconnectStart(iface, mac string, startedAt time.Time) {
@@ -395,6 +458,17 @@ func (c *WSClient) popHostapdDisconnectStart(iface, mac string) (time.Time, bool
 		delete(c.hostapdDisconnectStarted, key)
 	}
 	return startedAt, ok
+}
+
+func (c *WSClient) clearHostapdDisconnectStart(iface, mac string) {
+	key := hostapdClientKey(iface, mac)
+	if key == "" {
+		return
+	}
+
+	c.hostapdMu.Lock()
+	delete(c.hostapdDisconnectStarted, key)
+	c.hostapdMu.Unlock()
 }
 
 func hostapdClientKey(iface, mac string) string {
@@ -446,6 +520,43 @@ func (c *WSClient) forwardHostapdEvent(ctx context.Context, event hostapdEvent) 
 		}
 	}
 	log.Printf("openclaw-wrt: dropping hostapd event socket=%s op=%s after retries", event.socketPath, event.op)
+}
+
+func logHostapdEvent(event hostapdEvent) {
+	data := event.data
+	iface, _ := data["interface"].(string)
+	mac, _ := data["mac"].(string)
+	raw, _ := data["raw"].(string)
+	criteria, _ := data["success_criteria"].(string)
+
+	switch event.op {
+	case "client_connected":
+		durationUs := hostapdEventInt64(data, "connect_duration_us")
+		durationMs := hostapdEventInt64(data, "connect_duration_ms")
+		log.Printf("openclaw-wrt: wifi client connected interface=%s mac=%s duration_us=%d duration_ms=%d criteria=%s raw=%q", iface, mac, durationUs, durationMs, criteria, raw)
+	case "client_disconnected":
+		durationMs := hostapdEventInt64(data, "disconnect_duration_ms")
+		log.Printf("openclaw-wrt: wifi client disconnected interface=%s mac=%s duration_ms=%d criteria=%s raw=%q", iface, mac, durationMs, criteria, raw)
+	default:
+		log.Printf("openclaw-wrt: hostapd event socket=%s op=%s mac=%s raw=%q", event.socketPath, event.op, mac, raw)
+	}
+}
+
+func hostapdEventInt64(data map[string]interface{}, key string) int64 {
+	value, ok := data[key]
+	if !ok {
+		return 0
+	}
+	switch typed := value.(type) {
+	case int64:
+		return typed
+	case int:
+		return int64(typed)
+	case float64:
+		return int64(typed)
+	default:
+		return 0
+	}
 }
 
 func createUnixgramLocalSocket(dir string) (string, func(), error) {

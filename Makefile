@@ -11,7 +11,7 @@ CGO_ENABLED = 0
 
 .PHONY: build build-mipsel build-arm64 build-x86 clean
 
-build: build-x86
+build: build-arm64
 
 build-mipsel:
 	GOOS=linux GOARCH=mipsle GOMIPS=softfloat go build -ldflags="$(LDFLAGS)" -o bin/clawwrt-mipsel ./cmd/clawwrt/

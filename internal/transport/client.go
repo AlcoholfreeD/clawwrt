@@ -23,25 +23,27 @@ type Dispatcher interface {
 }
 
 type WSClient struct {
-	cfg        *config.Config
-	conn       *websocket.Conn
-	mu         sync.Mutex
-	hostapdMu  sync.Mutex
-	dispatcher Dispatcher
-	startTime  time.Time
-	stopCh     chan struct{}
-	hostapdConnectStarted map[string]time.Time
-	hostapdDisconnectStarted map[string]time.Time
+	cfg                       *config.Config
+	conn                      *websocket.Conn
+	mu                        sync.Mutex
+	hostapdMu                 sync.Mutex
+	dispatcher                Dispatcher
+	startTime                 time.Time
+	stopCh                    chan struct{}
+	hostapdConnectStarted     map[string]time.Time
+	hostapdDisconnectStarted  map[string]time.Time
+	hostapdDisconnectReported map[string]time.Time
 }
 
 func NewWSClient(cfg *config.Config, d Dispatcher) *WSClient {
 	return &WSClient{
-		cfg:        cfg,
-		dispatcher: d,
-		startTime:  time.Now(),
-		stopCh:     make(chan struct{}),
-		hostapdConnectStarted: make(map[string]time.Time),
-		hostapdDisconnectStarted: make(map[string]time.Time),
+		cfg:                       cfg,
+		dispatcher:                d,
+		startTime:                 time.Now(),
+		stopCh:                    make(chan struct{}),
+		hostapdConnectStarted:     make(map[string]time.Time),
+		hostapdDisconnectStarted:  make(map[string]time.Time),
+		hostapdDisconnectReported: make(map[string]time.Time),
 	}
 }
 
