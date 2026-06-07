@@ -2,11 +2,14 @@ package transport
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +19,9 @@ const hostapdSocketGlob = "/var/run/hostapd/phy*"
 const hostapdGlobalSocket = "/var/run/hostapd/global"
 
 const hostapdConnectTrackTTL = 2 * time.Minute
+const hostapdWirelessStatusTimeout = 5 * time.Second
+
+var iwFrequencyPattern = regexp.MustCompile(`\(([0-9]+) MHz\)`)
 
 type hostapdEvent struct {
 	op         string
@@ -23,7 +29,17 @@ type hostapdEvent struct {
 	socketPath string
 }
 
+type hostapdWirelessInfo struct {
+	SSID      string
+	Band      string
+	Radio     string
+	Frequency int
+	Channel   string
+}
+
 func (c *WSClient) runHostapdEventWatchers(ctx context.Context) {
+	c.refreshHostapdWirelessInfoCache(ctx)
+
 	for {
 		sockets, err := discoverHostapdSockets()
 		if err != nil {
@@ -211,7 +227,7 @@ func (c *WSClient) consumeHostapdSocket(ctx context.Context, socketPath string) 
 
 func (c *WSClient) parseHostapdEvent(socketPath, msg string) (hostapdEvent, bool) {
 	trimmed := stripHostapdEventPrefix(strings.TrimSpace(msg))
-	iface := filepath.Base(socketPath)
+	iface := hostapdEventInterface(filepath.Base(socketPath), trimmed)
 	now := time.Now()
 
 	switch {
@@ -236,8 +252,13 @@ func (c *WSClient) parseHostapdEvent(socketPath, msg string) (hostapdEvent, bool
 		}
 		c.recordHostapdConnectStart(iface, mac, now)
 		return hostapdEvent{}, false
-	case strings.Contains(trimmed, "EAPOL-4WAY-HS-COMPLETED"):
-		mac := hostapdEventMac(trimmed, "EAPOL-4WAY-HS-COMPLETED")
+	case strings.Contains(trimmed, "EAPOL-4WAY-HS-COMPLETED") || strings.Contains(trimmed, "WPA: pairwise key handshake completed"):
+		successCriteria := "EAPOL-4WAY-HS-COMPLETED"
+		mac := hostapdEventMac(trimmed, successCriteria)
+		if mac == "" && strings.Contains(trimmed, "WPA: pairwise key handshake completed") {
+			successCriteria = "WPA: pairwise key handshake completed"
+			mac = hostapdEventMac(trimmed, "STA")
+		}
 		if mac == "" {
 			return hostapdEvent{}, false
 		}
@@ -251,19 +272,22 @@ func (c *WSClient) parseHostapdEvent(socketPath, msg string) (hostapdEvent, bool
 			duration = 0
 		}
 
+		data := map[string]interface{}{
+			"mac":                     strings.ToLower(mac),
+			"interface":               iface,
+			"source":                  "hostapd",
+			"raw":                     trimmed,
+			"success_criteria":        successCriteria,
+			"connect_started_at_ms":   startAt.UnixMilli(),
+			"connect_completed_at_ms": now.UnixMilli(),
+			"connect_duration_us":     duration.Microseconds(),
+			"connect_duration_ms":     duration.Milliseconds(),
+		}
+		c.addHostapdWirelessInfo(context.Background(), iface, data)
+
 		return hostapdEvent{
-			op: "client_connected",
-			data: map[string]interface{}{
-				"mac":                    strings.ToLower(mac),
-				"interface":              iface,
-				"source":                 "hostapd",
-				"raw":                    trimmed,
-				"success_criteria":       "EAPOL-4WAY-HS-COMPLETED",
-				"connect_started_at_ms":  startAt.UnixMilli(),
-				"connect_completed_at_ms": now.UnixMilli(),
-				"connect_duration_us":    duration.Microseconds(),
-				"connect_duration_ms":    duration.Milliseconds(),
-			},
+			op:         "client_connected",
+			data:       data,
 			socketPath: socketPath,
 		}, true
 	case strings.Contains(trimmed, "AP-STA-DISCONNECTED"):
@@ -277,18 +301,21 @@ func (c *WSClient) parseHostapdEvent(socketPath, msg string) (hostapdEvent, bool
 			return hostapdEvent{}, false
 		}
 		c.recordHostapdDisconnectReported(iface, mac, now)
+		data := map[string]interface{}{
+			"mac":                        strings.ToLower(mac),
+			"interface":                  iface,
+			"source":                     "hostapd",
+			"raw":                        trimmed,
+			"success_criteria":           "AP-STA-DISCONNECTED",
+			"disconnect_started_at_ms":   now.UnixMilli(),
+			"disconnect_completed_at_ms": now.UnixMilli(),
+			"disconnect_duration_ms":     int64(0),
+		}
+		c.addHostapdWirelessInfo(context.Background(), iface, data)
+
 		return hostapdEvent{
-			op: "client_disconnected",
-			data: map[string]interface{}{
-				"mac":                      strings.ToLower(mac),
-				"interface":                iface,
-				"source":                   "hostapd",
-				"raw":                      trimmed,
-				"success_criteria":         "AP-STA-DISCONNECTED",
-				"disconnect_started_at_ms":  now.UnixMilli(),
-				"disconnect_completed_at_ms": now.UnixMilli(),
-				"disconnect_duration_ms":    int64(0),
-			},
+			op:         "client_disconnected",
+			data:       data,
 			socketPath: socketPath,
 		}, true
 	case strings.Contains(trimmed, "IEEE 802.11: disassociated"):
@@ -317,18 +344,21 @@ func (c *WSClient) parseHostapdEvent(socketPath, msg string) (hostapdEvent, bool
 			duration = 0
 		}
 
+		data := map[string]interface{}{
+			"mac":                        strings.ToLower(mac),
+			"interface":                  iface,
+			"source":                     "hostapd",
+			"raw":                        trimmed,
+			"success_criteria":           "deauthenticated",
+			"disconnect_started_at_ms":   startAt.UnixMilli(),
+			"disconnect_completed_at_ms": now.UnixMilli(),
+			"disconnect_duration_ms":     duration.Milliseconds(),
+		}
+		c.addHostapdWirelessInfo(context.Background(), iface, data)
+
 		return hostapdEvent{
-			op: "client_disconnected",
-			data: map[string]interface{}{
-				"mac":                       strings.ToLower(mac),
-				"interface":                 iface,
-				"source":                    "hostapd",
-				"raw":                       trimmed,
-				"success_criteria":          "deauthenticated",
-				"disconnect_started_at_ms":   startAt.UnixMilli(),
-				"disconnect_completed_at_ms": now.UnixMilli(),
-				"disconnect_duration_ms":     duration.Milliseconds(),
-			},
+			op:         "client_disconnected",
+			data:       data,
 			socketPath: socketPath,
 		}, true
 	default:
@@ -478,6 +508,222 @@ func hostapdClientKey(iface, mac string) string {
 		return ""
 	}
 	return iface + "|" + mac
+}
+
+func hostapdEventInterface(fallbackIface, trimmed string) string {
+	fallbackIface = strings.TrimSpace(fallbackIface)
+	fields := strings.Fields(trimmed)
+	if len(fields) < 2 {
+		return fallbackIface
+	}
+	for i := 0; i+1 < len(fields); i++ {
+		candidate := strings.TrimSuffix(fields[i], ":")
+		next := fields[i+1]
+		if candidate == fields[i] || candidate == "" || strings.EqualFold(candidate, "STA") {
+			continue
+		}
+		if next == "STA" || strings.HasPrefix(next, "AP-STA-") || next == "EAPOL-4WAY-HS-COMPLETED" {
+			return candidate
+		}
+	}
+	return fallbackIface
+}
+
+func (c *WSClient) addHostapdWirelessInfo(ctx context.Context, iface string, data map[string]interface{}) {
+	info, ok := c.getHostapdWirelessInfo(ctx, iface)
+	if !ok {
+		return
+	}
+	if info.SSID != "" {
+		data["ssid"] = info.SSID
+	}
+	if info.Band != "" {
+		data["band"] = info.Band
+	}
+	if info.Radio != "" {
+		data["radio"] = info.Radio
+	}
+	if info.Frequency > 0 {
+		data["frequency"] = info.Frequency
+	}
+	if info.Channel != "" {
+		data["channel"] = info.Channel
+	}
+}
+
+func (c *WSClient) getHostapdWirelessInfo(ctx context.Context, iface string) (hostapdWirelessInfo, bool) {
+	iface = strings.TrimSpace(iface)
+	if iface == "" || iface == "global" {
+		return hostapdWirelessInfo{}, false
+	}
+
+	c.hostapdWirelessMu.RLock()
+	info, ok := c.hostapdWirelessByIface[iface]
+	c.hostapdWirelessMu.RUnlock()
+	if ok {
+		return info, true
+	}
+
+	c.refreshHostapdWirelessInfoCache(ctx)
+	c.hostapdWirelessMu.RLock()
+	info, ok = c.hostapdWirelessByIface[iface]
+	c.hostapdWirelessMu.RUnlock()
+	return info, ok
+}
+
+func (c *WSClient) refreshHostapdWirelessInfoCache(ctx context.Context) {
+	infoByIface, err := loadHostapdWirelessInfo(ctx)
+	if err != nil {
+		log.Printf("openclaw-wrt: refresh wireless interface cache failed: %v", err)
+		return
+	}
+
+	c.hostapdWirelessMu.Lock()
+	c.hostapdWirelessByIface = infoByIface
+	c.hostapdWirelessMu.Unlock()
+	log.Printf("openclaw-wrt: refreshed wireless interface cache entries=%d", len(infoByIface))
+}
+
+type wirelessStatusRadio struct {
+	Config     map[string]interface{}    `json:"config"`
+	Interfaces []wirelessStatusInterface `json:"interfaces"`
+}
+
+type wirelessStatusInterface struct {
+	Ifname  string                 `json:"ifname"`
+	Section string                 `json:"section"`
+	Config  map[string]interface{} `json:"config"`
+}
+
+func loadHostapdWirelessInfo(ctx context.Context) (map[string]hostapdWirelessInfo, error) {
+	statusCtx, cancel := context.WithTimeout(ctx, hostapdWirelessStatusTimeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(statusCtx, "ubus", "call", "network.wireless", "status")
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("ubus network.wireless status: %w", err)
+	}
+	return parseHostapdWirelessStatus(ctx, out)
+}
+
+func parseHostapdWirelessStatus(ctx context.Context, raw []byte) (map[string]hostapdWirelessInfo, error) {
+	var status map[string]wirelessStatusRadio
+	if err := json.Unmarshal(raw, &status); err != nil {
+		return nil, fmt.Errorf("parse wireless status: %w", err)
+	}
+
+	infoByIface := make(map[string]hostapdWirelessInfo)
+	for radioName, radio := range status {
+		band := stringMapValue(radio.Config, "band")
+		channel := stringMapValue(radio.Config, "channel")
+		for _, iface := range radio.Interfaces {
+			ifname := strings.TrimSpace(iface.Ifname)
+			if ifname == "" {
+				continue
+			}
+			info := hostapdWirelessInfo{
+				SSID:      stringMapValue(iface.Config, "ssid"),
+				Band:      normalizeHostapdBand(band),
+				Radio:     radioName,
+				Channel:   channel,
+				Frequency: frequencyFromWirelessConfig(radio.Config),
+			}
+			if info.Band == "" {
+				if frequency := lookupIfaceFrequency(ctx, ifname); frequency > 0 {
+					info.Frequency = frequency
+					info.Band = bandFromFrequency(frequency)
+				}
+			}
+			infoByIface[ifname] = info
+		}
+	}
+	return infoByIface, nil
+}
+
+func stringMapValue(values map[string]interface{}, key string) string {
+	if values == nil {
+		return ""
+	}
+	value, ok := values[key]
+	if !ok {
+		return ""
+	}
+	switch typed := value.(type) {
+	case string:
+		return strings.TrimSpace(typed)
+	case float64:
+		return fmt.Sprintf("%.0f", typed)
+	case int:
+		return fmt.Sprintf("%d", typed)
+	default:
+		return ""
+	}
+}
+
+func frequencyFromWirelessConfig(config map[string]interface{}) int {
+	for _, key := range []string{"frequency", "freq"} {
+		value, ok := config[key]
+		if !ok {
+			continue
+		}
+		switch typed := value.(type) {
+		case float64:
+			return int(typed)
+		case int:
+			return typed
+		case string:
+			var parsed int
+			if _, err := fmt.Sscanf(strings.TrimSpace(typed), "%d", &parsed); err == nil {
+				return parsed
+			}
+		}
+	}
+	return 0
+}
+
+func lookupIfaceFrequency(ctx context.Context, iface string) int {
+	lookupCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(lookupCtx, "iw", "dev", iface, "info")
+	out, err := cmd.Output()
+	if err != nil {
+		return 0
+	}
+	match := iwFrequencyPattern.FindStringSubmatch(string(out))
+	if len(match) != 2 {
+		return 0
+	}
+	var frequency int
+	if _, err := fmt.Sscanf(match[1], "%d", &frequency); err != nil {
+		return 0
+	}
+	return frequency
+}
+
+func normalizeHostapdBand(band string) string {
+	normalized := strings.ToLower(strings.TrimSpace(band))
+	normalized = strings.ReplaceAll(normalized, " ", "")
+	switch normalized {
+	case "2g", "2.4g", "2.4ghz", "24g":
+		return "2g"
+	case "5g", "5ghz":
+		return "5g"
+	default:
+		return normalized
+	}
+}
+
+func bandFromFrequency(frequency int) string {
+	switch {
+	case frequency >= 2400 && frequency < 2500:
+		return "2g"
+	case frequency >= 4900 && frequency < 5925:
+		return "5g"
+	default:
+		return ""
+	}
 }
 
 func stripHostapdEventPrefix(msg string) string {

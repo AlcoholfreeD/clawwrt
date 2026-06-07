@@ -35,4 +35,3 @@ bin/clawwrt-x86
 bin/clawwrt-cli-arm64
 bin/clawwrt-cli-x86
 internal/transport/hostapd_test_arm64
-internal/transport/hostapd_test.go

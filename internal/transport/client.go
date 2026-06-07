@@ -27,12 +27,14 @@ type WSClient struct {
 	conn                      *websocket.Conn
 	mu                        sync.Mutex
 	hostapdMu                 sync.Mutex
+	hostapdWirelessMu         sync.RWMutex
 	dispatcher                Dispatcher
 	startTime                 time.Time
 	stopCh                    chan struct{}
 	hostapdConnectStarted     map[string]time.Time
 	hostapdDisconnectStarted  map[string]time.Time
 	hostapdDisconnectReported map[string]time.Time
+	hostapdWirelessByIface    map[string]hostapdWirelessInfo
 }
 
 func NewWSClient(cfg *config.Config, d Dispatcher) *WSClient {
@@ -44,6 +46,7 @@ func NewWSClient(cfg *config.Config, d Dispatcher) *WSClient {
 		hostapdConnectStarted:     make(map[string]time.Time),
 		hostapdDisconnectStarted:  make(map[string]time.Time),
 		hostapdDisconnectReported: make(map[string]time.Time),
+		hostapdWirelessByIface:    make(map[string]hostapdWirelessInfo),
 	}
 }
 
