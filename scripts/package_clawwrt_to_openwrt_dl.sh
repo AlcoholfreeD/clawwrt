@@ -2,9 +2,10 @@
 
 set -euo pipefail
 
-SOURCE_REPO="${SOURCE_REPO:-/home/liudf/work/wifidogx/clawwrt}"
-PACKAGE_MAKEFILE="${PACKAGE_MAKEFILE:-/home/liudf/packages/net/clawwrt/Makefile}"
-DL_DIR="${DL_DIR:-/home/liudf/openwrt/dl}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SOURCE_REPO="${SOURCE_REPO:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+PACKAGE_MAKEFILE="${PACKAGE_MAKEFILE:-/media/windows/github/chawrt/chawrt/feeds/packages/net/clawwrt/Makefile}"
+DL_DIR="${DL_DIR:-/media/windows/github/chawrt/chawrt/dl}"
 
 if [[ ! -f "$PACKAGE_MAKEFILE" ]]; then
   echo "Makefile not found: $PACKAGE_MAKEFILE" >&2
@@ -40,6 +41,21 @@ git -C "$SOURCE_REPO" archive \
 mv -f "$tmp_archive" "$DL_DIR/$archive_name"
 trap - EXIT
 
+new_hash="$(sha256sum "$DL_DIR/$archive_name" | awk '{print $1}')"
+if [[ ! "$new_hash" =~ ^[0-9a-f]{64}$ ]]; then
+  echo "Failed to compute SHA256 for $DL_DIR/$archive_name" >&2
+  exit 1
+fi
+
+old_hash="$(sed -n 's/^PKG_HASH:=//p' "$PACKAGE_MAKEFILE" | head -n1)"
+if ! grep -q '^PKG_HASH:=' "$PACKAGE_MAKEFILE"; then
+  echo "PKG_HASH not found in $PACKAGE_MAKEFILE" >&2
+  exit 1
+fi
+
+sed -i "s/^PKG_HASH:=.*/PKG_HASH:=${new_hash}/" "$PACKAGE_MAKEFILE"
+
 echo "Created: $DL_DIR/$archive_name"
-echo "SHA256:"
-sha256sum "$DL_DIR/$archive_name"
+echo "Updated PKG_HASH in $PACKAGE_MAKEFILE"
+echo "  old: ${old_hash:-<empty>}"
+echo "  new: ${new_hash}"
