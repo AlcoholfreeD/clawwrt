@@ -121,10 +121,11 @@ func downloadAndVerifyFirmware(firmwareURL, expectedSHA256 string, allowHTTP boo
 func (d *Dispatcher) handleFirmwareUpgrade(req json.RawMessage) (interface{}, error) {
 	var payload struct {
 		Data struct {
-			URL       string `json:"url"`
-			Force     bool   `json:"force"`
-			SHA256    string `json:"sha256"`
-			AllowHTTP bool   `json:"allow_http"`
+			URL             string `json:"url"`
+			Force           bool   `json:"force"`
+			SHA256          string `json:"sha256"`
+			AllowHTTP       bool   `json:"allow_http"`
+			AllowUnverified bool   `json:"allow_unverified"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(req, &payload); err != nil {
@@ -138,6 +139,9 @@ func (d *Dispatcher) handleFirmwareUpgrade(req json.RawMessage) (interface{}, er
 	}
 
 	expectedSHA := strings.TrimSpace(p.SHA256)
+	if expectedSHA == "" && !p.AllowUnverified {
+		return nil, fmt.Errorf("sha256 checksum is required unless allow_unverified is true")
+	}
 	if expectedSHA != "" && !sha256HexPattern.MatchString(expectedSHA) {
 		return nil, fmt.Errorf("invalid sha256 checksum")
 	}

@@ -10,8 +10,8 @@ import (
 
 func TestConfigDefaultsAndValidation(t *testing.T) {
 	cfg := New()
-	if cfg.UseSSL {
-		t.Fatal("expected UseSSL legacy default to be false")
+	if !cfg.UseSSL {
+		t.Fatal("expected UseSSL to default to true")
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("expected default config to validate, got: %v", err)

@@ -142,10 +142,13 @@ func TestFirmwareUpgradeHTTPSValidationSHA256AndDeferReset(t *testing.T) {
 	if _, err := d.handleFirmwareUpgrade(json.RawMessage(`{"data":{"url":"https://example.com/fw.bin","sha256":"bad"}}`)); err == nil {
 		t.Fatal("expected invalid sha256 to be rejected")
 	}
+	if _, err := d.handleFirmwareUpgrade(json.RawMessage(`{"data":{"url":"https://example.com/fw.bin"}}`)); err == nil {
+		t.Fatal("expected missing sha256 without allow_unverified to be rejected")
+	}
 
 	// Verify firmwareUpgradeInFlight is false after validation rejections
-	if _, err := d.handleFirmwareUpgrade(json.RawMessage(`{"data":{"url":"https://example.com/fw.bin"}}`)); err != nil {
-		t.Fatalf("expected valid https URL upgrade to start, got %v", err)
+	if _, err := d.handleFirmwareUpgrade(json.RawMessage(`{"data":{"url":"https://example.com/fw.bin","allow_unverified":true}}`)); err != nil {
+		t.Fatalf("expected valid https URL upgrade with allow_unverified to start, got %v", err)
 	}
 	select {
 	case <-done:
@@ -157,7 +160,7 @@ func TestFirmwareUpgradeHTTPSValidationSHA256AndDeferReset(t *testing.T) {
 	deadline := time.Now().Add(2 * time.Second)
 	var secondErr error
 	for time.Now().Before(deadline) {
-		_, secondErr = d.handleFirmwareUpgrade(json.RawMessage(`{"data":{"url":"https://example.com/fw2.bin","force":true}}`))
+		_, secondErr = d.handleFirmwareUpgrade(json.RawMessage(`{"data":{"url":"https://example.com/fw2.bin","force":true,"allow_unverified":true}}`))
 		if secondErr == nil {
 			break
 		}

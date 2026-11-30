@@ -31,7 +31,7 @@ func New() *Config {
 		ServerAddr:        "127.0.0.1",
 		ServerPort:        8001,
 		WSPath:            "/ws/clawwrt",
-		UseSSL:            false,
+		UseSSL:            true,
 		TLSSkipVerify:     false,
 		Protocol:          "websocket",
 		HeartbeatInterval: 60,
