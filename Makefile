@@ -9,7 +9,7 @@ LDFLAGS = -s -w -X github.com/liudf0716/clawwrt/internal/version.Version=$(VERSI
                   -X github.com/liudf0716/clawwrt/internal/version.GitCommit=$(GIT_COMMIT)
 CGO_ENABLED = 0
 
-.PHONY: build build-mipsel build-arm64 build-x86 clean
+.PHONY: build build-mipsel build-arm64 build-x86 check clean
 
 build: build-arm64
 
@@ -24,6 +24,11 @@ build-arm64:
 build-x86:
 	GOOS=linux GOARCH=amd64 go build -ldflags="$(LDFLAGS)" -o bin/clawwrt-x86 ./cmd/clawwrt/
 	GOOS=linux GOARCH=amd64 go build -ldflags="$(LDFLAGS)" -o bin/clawwrt-cli-x86 ./cmd/clawwrt-cli/
+
+check:
+	go vet ./...
+	go test -race ./...
+	shellcheck scripts/*.sh
 
 clean:
 	rm -rf bin/
