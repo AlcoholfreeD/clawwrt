@@ -263,6 +263,39 @@ func (d *Dispatcher) handleGetAuthServer(req json.RawMessage) (interface{}, erro
 	}, nil
 }
 
+func validateNoASCIIControlChars(value, field string) error {
+	for i := 0; i < len(value); i++ {
+		if value[i] < 0x20 || value[i] == 0x7f {
+			return fmt.Errorf("invalid %s: ASCII control characters are not allowed", field)
+		}
+	}
+	return nil
+}
+
+func validateOptionalServerHostname(raw string) (string, error) {
+	if raw == "" {
+		return "", nil
+	}
+	if err := validateNoASCIIControlChars(raw, "hostname"); err != nil {
+		return "", err
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.ContainsAny(trimmed, " ") {
+		return "", fmt.Errorf("invalid hostname: %q", raw)
+	}
+	return trimmed, nil
+}
+
+func validateOptionalServerPort(raw string) (string, error) {
+	if raw == "" {
+		return "", nil
+	}
+	if err := validateNoASCIIControlChars(raw, "port"); err != nil {
+		return "", err
+	}
+	return validatePortString(raw, "port")
+}
+
 func (d *Dispatcher) handleSetAuthServer(req json.RawMessage) (interface{}, error) {
 	var payload struct {
 		Data struct {
@@ -276,18 +309,30 @@ func (d *Dispatcher) handleSetAuthServer(req json.RawMessage) (interface{}, erro
 	}
 	p := payload.Data
 
+	hostname, err := validateOptionalServerHostname(p.Hostname)
+	if err != nil {
+		return nil, err
+	}
+	port, err := validateOptionalServerPort(p.Port)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateNoASCIIControlChars(p.Path, "path"); err != nil {
+		return nil, err
+	}
+
 	section := d.getSelectedAuthServer()
 	if section == "" {
 		return nil, fmt.Errorf("no selected_auth_server")
 	}
 
-	if p.Hostname != "" {
-		if err := d.uci.Set("wifidogx", section, "auth_server_hostname", p.Hostname); err != nil {
+	if hostname != "" {
+		if err := d.uci.Set("wifidogx", section, "auth_server_hostname", hostname); err != nil {
 			return nil, err
 		}
 	}
-	if p.Port != "" {
-		if err := d.uci.Set("wifidogx", section, "auth_server_port", p.Port); err != nil {
+	if port != "" {
+		if err := d.uci.Set("wifidogx", section, "auth_server_port", port); err != nil {
 			return nil, err
 		}
 	}
@@ -338,19 +383,38 @@ func (d *Dispatcher) handleSetMqttServer(req json.RawMessage) (interface{}, erro
 	}
 	p := payload.Data
 
+	hostname, err := validateOptionalServerHostname(p.Hostname)
+	if err != nil {
+		return nil, err
+	}
+	port, err := validateOptionalServerPort(p.Port)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateNoASCIIControlChars(p.Username, "username"); err != nil {
+		return nil, err
+	}
+	if err := validateNoASCIIControlChars(p.Password, "password"); err != nil {
+		return nil, err
+	}
+
 	section := d.getSelectedLongConn()
 	if section == "" {
 		return nil, fmt.Errorf("no selected_long_conn")
 	}
 
-	for key, value := range map[string]string{
-		"mqtt_server_hostname": p.Hostname,
-		"mqtt_server_port":     p.Port,
-		"mqtt_username":        p.Username,
-		"mqtt_password":        p.Password,
-	} {
-		if value != "" {
-			if err := d.uci.Set("wifidogx", section, key, value); err != nil {
+	updates := []struct {
+		key   string
+		value string
+	}{
+		{"mqtt_server_hostname", hostname},
+		{"mqtt_server_port", port},
+		{"mqtt_username", p.Username},
+		{"mqtt_password", p.Password},
+	}
+	for _, u := range updates {
+		if u.value != "" {
+			if err := d.uci.Set("wifidogx", section, u.key, u.value); err != nil {
 				return nil, err
 			}
 		}
@@ -402,18 +466,34 @@ func (d *Dispatcher) handleSetWebsocketServer(req json.RawMessage) (interface{},
 	}
 	p := payload.Data
 
+	hostname, err := validateOptionalServerHostname(p.Hostname)
+	if err != nil {
+		return nil, err
+	}
+	port, err := validateOptionalServerPort(p.Port)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateNoASCIIControlChars(p.Path, "path"); err != nil {
+		return nil, err
+	}
+
 	section := d.getSelectedLongConn()
 	if section == "" {
 		return nil, fmt.Errorf("no selected_long_conn")
 	}
 
-	for key, value := range map[string]string{
-		"ws_server_hostname": p.Hostname,
-		"ws_server_port":     p.Port,
-		"ws_server_path":     p.Path,
-	} {
-		if value != "" {
-			if err := d.uci.Set("wifidogx", section, key, value); err != nil {
+	updates := []struct {
+		key   string
+		value string
+	}{
+		{"ws_server_hostname", hostname},
+		{"ws_server_port", port},
+		{"ws_server_path", p.Path},
+	}
+	for _, u := range updates {
+		if u.value != "" {
+			if err := d.uci.Set("wifidogx", section, u.key, u.value); err != nil {
 				return nil, err
 			}
 		}

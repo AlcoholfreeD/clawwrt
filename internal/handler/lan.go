@@ -68,8 +68,8 @@ func validateLanUnicastIPv4(rawIP string, prefix int) (string, error) {
 	if ip4 == nil {
 		return "", fmt.Errorf("ipaddr must be an IPv4 address: %q", rawIP)
 	}
-	if ip4.IsUnspecified() {
-		return "", fmt.Errorf("ipaddr cannot be unspecified (0.0.0.0)")
+	if ip4.IsUnspecified() || ip4[0] == 0 {
+		return "", fmt.Errorf("ipaddr cannot be unspecified (0.0.0.0/8): %q", rawIP)
 	}
 	if ip4.IsLoopback() {
 		return "", fmt.Errorf("ipaddr cannot be loopback: %q", rawIP)

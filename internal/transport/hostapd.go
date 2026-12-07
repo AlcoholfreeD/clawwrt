@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -19,6 +20,7 @@ const hostapdSocketGlob = "/var/run/hostapd/phy*"
 const hostapdGlobalSocket = "/var/run/hostapd/global"
 
 const hostapdConnectTrackTTL = 2 * time.Minute
+const hostapdMaxTrackedClients = 4096
 const hostapdWirelessStatusTimeout = 5 * time.Second
 const hostapdDefaultRescanInterval = 10 * time.Second
 const hostapdDefaultWirelessCacheTTL = 60 * time.Second
@@ -32,6 +34,7 @@ var (
 	hostapdRescanInterval    = hostapdDefaultRescanInterval
 	hostapdWirelessCacheTTL  = hostapdDefaultWirelessCacheTTL
 	hostapdWirelessLoader    = loadHostapdWirelessInfo
+	hostapdLocalSockSeq      atomic.Uint64
 )
 
 type hostapdEvent struct {
@@ -201,14 +204,19 @@ func (c *WSClient) consumeHostapdSocket(ctx context.Context, socketPath string) 
 
 	raddr := &net.UnixAddr{Name: socketPath, Net: "unixgram"}
 
-	// Use ListenUnixgram to allow receiving replies from potentially different source paths
+	// Use ListenUnixgram to allow receiving replies from potentially different source paths.
+	// localPath lives inside a 0700 parent directory created before ListenUnixgram so no
+	// unprivileged local process can access the socket during the pre-Chmod window.
 	conn, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: localPath, Net: "unixgram"})
 	if err != nil {
 		return fmt.Errorf("listen on local socket %s: %w", localPath, err)
 	}
 
 	// Restrict local socket permissions so unprivileged local processes cannot forge events.
-	_ = os.Chmod(localPath, 0600)
+	if err := os.Chmod(localPath, 0600); err != nil {
+		_ = conn.Close()
+		return fmt.Errorf("chmod local socket %s: %w", localPath, err)
+	}
 
 	// Bind closer goroutine to per-connection context so it never leaks across reconnects.
 	connCtx, connCancel := context.WithCancel(ctx)
@@ -593,15 +601,21 @@ func (c *WSClient) recordHostapdConnectReported(iface, mac string, reportedAt ti
 	if c.hostapdConnectReported == nil {
 		c.hostapdConnectReported = make(map[string]time.Time)
 	}
-	for existingKey, existingReportedAt := range c.hostapdConnectReported {
-		if reportedAt.Sub(existingReportedAt) > hostapdConnectTrackTTL {
-			delete(c.hostapdConnectReported, existingKey)
+	if _, exists := c.hostapdConnectReported[key]; !exists && len(c.hostapdConnectReported) >= hostapdMaxTrackedClients {
+		var oldestKey string
+		var oldestAt time.Time
+		for existingKey, existingReportedAt := range c.hostapdConnectReported {
+			if oldestKey == "" || existingReportedAt.Before(oldestAt) {
+				oldestKey = existingKey
+				oldestAt = existingReportedAt
+			}
+		}
+		if oldestKey != "" {
+			delete(c.hostapdConnectReported, oldestKey)
 		}
 	}
 
-	if _, exists := c.hostapdConnectReported[key]; !exists {
-		c.hostapdConnectReported[key] = reportedAt
-	}
+	c.hostapdConnectReported[key] = reportedAt
 }
 
 func (c *WSClient) wasHostapdConnectReported(iface, mac string) bool {
@@ -613,14 +627,13 @@ func (c *WSClient) wasHostapdConnectReported(iface, mac string) bool {
 	c.hostapdMu.Lock()
 	defer c.hostapdMu.Unlock()
 
-	reportedAt, ok := c.hostapdConnectReported[key]
-	if !ok {
+	if _, ok := c.hostapdConnectReported[key]; !ok {
 		return false
 	}
-	if time.Since(reportedAt) > hostapdConnectTrackTTL {
-		delete(c.hostapdConnectReported, key)
-		return false
-	}
+	// Retain connect-reported state while the STA remains connected (until cleared by
+	// AP-STA-DISCONNECTED, deauthenticated, or re-authentication) so periodic WPA2/WPA3
+	// PTK rekeys past hostapdConnectTrackTTL do not emit duplicate client_connected events.
+	c.hostapdConnectReported[key] = time.Now()
 	return true
 }
 
@@ -1082,9 +1095,22 @@ func hostapdEventInt64(data map[string]interface{}, key string) int64 {
 }
 
 func createUnixgramLocalSocket(dir string) (string, func(), error) {
-	path := filepath.Join(dir, fmt.Sprintf("wpa_ctrl_%d_%d", os.Getpid(), time.Now().UnixNano()%1000000))
+	privDir := filepath.Join(dir, fmt.Sprintf("cw_%d_%d", os.Getpid(), hostapdLocalSockSeq.Add(1)))
+	if err := os.MkdirAll(privDir, 0700); err != nil {
+		return "", nil, fmt.Errorf("create private hostapd socket dir %s: %w", privDir, err)
+	}
+	if err := os.Chmod(privDir, 0700); err != nil {
+		_ = os.Remove(privDir)
+		return "", nil, fmt.Errorf("chmod private hostapd socket dir %s: %w", privDir, err)
+	}
+	if fi, err := os.Lstat(privDir); err != nil || !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
+		return "", nil, fmt.Errorf("invalid private hostapd socket dir %s", privDir)
+	}
+
+	path := filepath.Join(privDir, "wpa_ctrl")
 	cleanup := func() {
 		_ = os.Remove(path)
+		_ = os.Remove(privDir)
 	}
 	return path, cleanup, nil
 }

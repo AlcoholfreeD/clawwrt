@@ -23,7 +23,7 @@ var (
 
 func validateIfaceName(iface string) (string, error) {
 	trimmed := strings.TrimSpace(iface)
-	if trimmed == "" || trimmed == "." || trimmed == ".." || strings.Contains(trimmed, "..") {
+	if trimmed == "" || trimmed == "." || trimmed == ".." || strings.Contains(trimmed, "..") || strings.HasPrefix(trimmed, "-") {
 		return "", fmt.Errorf("invalid interface name: %q", iface)
 	}
 	if !ifaceNamePattern.MatchString(trimmed) {

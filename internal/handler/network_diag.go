@@ -121,6 +121,15 @@ type probeResult struct {
 
 var rfc1123LabelPattern = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
 
+func hasControlOrSpace(s string) bool {
+	for _, r := range s {
+		if unicode.IsSpace(r) || r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
 func validateWebDiagnoseHost(rawHost string) (string, error) {
 	host := strings.TrimSpace(rawHost)
 	if host == "" {
@@ -133,13 +142,8 @@ func validateWebDiagnoseHost(rawHost string) (string, error) {
 		}
 		return "", fmt.Errorf("invalid host: %q", rawHost)
 	}
-	if strings.ContainsAny(host, "@/\\?#%\t\r\n ") {
+	if strings.ContainsAny(host, "@/\\?#%\t\r\n ") || hasControlOrSpace(host) {
 		return "", fmt.Errorf("invalid host: %q", rawHost)
-	}
-	for _, r := range host {
-		if unicode.IsSpace(r) || r < 0x20 || r == 0x7f {
-			return "", fmt.Errorf("invalid host: %q", rawHost)
-		}
 	}
 	if ip := net.ParseIP(host); ip != nil {
 		return ip.String(), nil
@@ -161,10 +165,8 @@ func validateWebDiagnosePath(rawPath string) (string, error) {
 	if path == "" {
 		return "/", nil
 	}
-	for _, r := range path {
-		if unicode.IsSpace(r) || r < 0x20 || r == 0x7f {
-			return "", fmt.Errorf("invalid path: %q", rawPath)
-		}
+	if hasControlOrSpace(path) {
+		return "", fmt.Errorf("invalid path: %q", rawPath)
 	}
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
@@ -250,28 +252,10 @@ func (d *Dispatcher) handleWebServiceDiagnose(req json.RawMessage, isHTTPS bool)
 	}
 
 	started := time.Now()
-	results := make([]probeResult, 0, probeCount)
-	latencies := make([]int64, 0, probeCount)
-	errors := make([]string, 0, probeCount)
-
-	for i := 0; i < probeCount; i++ {
+	results, latencies, errors := runProbeSeries(probeCount, interval, func(int) (time.Duration, probeResult, error) {
 		dur, statusCode, err := probeWebOnce(client, targetURL, timeout)
-		item := probeResult{Index: i + 1, ElapsedMS: dur.Milliseconds(), ElapsedUS: dur.Microseconds(), TargetURL: targetURL}
-		if err != nil {
-			item.OK = false
-			item.Error = err.Error()
-			errors = append(errors, err.Error())
-		} else {
-			item.OK = true
-			item.StatusCode = statusCode
-			latencies = append(latencies, dur.Milliseconds())
-		}
-		results = append(results, item)
-
-		if i < probeCount-1 {
-			time.Sleep(interval)
-		}
-	}
+		return dur, probeResult{TargetURL: targetURL, StatusCode: statusCode}, err
+	})
 
 	summary := buildLatencySummary(probeCount, latencies)
 	diagnosis := buildWebDiagnosis(summary, errors, isHTTPS)
@@ -281,20 +265,12 @@ func (d *Dispatcher) handleWebServiceDiagnose(req json.RawMessage, isHTTPS bool)
 		serviceName = "apfree_wifidog_https"
 	}
 
-	return map[string]interface{}{
-		"service":           serviceName,
-		"target_url":        targetURL,
-		"host":              host,
-		"port":              port,
-		"path":              path,
-		"probe_count":       probeCount,
-		"timeout_ms":        timeout.Milliseconds(),
-		"probe_interval_ms": interval.Milliseconds(),
-		"summary":           summary,
-		"diagnosis":         diagnosis,
-		"results":           results,
-		"total_elapsed_ms":  time.Since(started).Milliseconds(),
-	}, nil
+	resp := newDiagnoseResponse(serviceName, probeCount, timeout, interval, started, summary, diagnosis, results)
+	resp["target_url"] = targetURL
+	resp["host"] = host
+	resp["port"] = port
+	resp["path"] = path
+	return resp, nil
 }
 
 func (d *Dispatcher) handleDHCPDiagnose(req json.RawMessage) (interface{}, error) {
@@ -356,46 +332,21 @@ func (d *Dispatcher) handleDHCPDiagnose(req json.RawMessage) (interface{}, error
 	_, _, _, _, _ = probeOnce()
 
 	started := time.Now()
-	results := make([]probeResult, 0, probeCount)
-	latencies := make([]int64, 0, probeCount)
-	errors := make([]string, 0, probeCount)
-
-	for i := 0; i < probeCount; i++ {
+	results, latencies, errors := runProbeSeries(probeCount, interval, func(int) (time.Duration, probeResult, error) {
 		dur, offeredIP, serverID, msgType, err := probeOnce()
-		item := probeResult{Index: i + 1, ElapsedMS: dur.Milliseconds(), ElapsedUS: dur.Microseconds()}
 		if err != nil {
-			item.OK = false
-			item.Error = err.Error()
-			errors = append(errors, err.Error())
-		} else {
-			item.OK = true
-			item.OfferedIP = offeredIP
-			item.DHCPServer = serverID
-			item.MessageType = msgType
-			latencies = append(latencies, dur.Milliseconds())
+			return dur, probeResult{}, err
 		}
-		results = append(results, item)
-
-		if i < probeCount-1 {
-			time.Sleep(interval)
-		}
-	}
+		return dur, probeResult{OfferedIP: offeredIP, DHCPServer: serverID, MessageType: msgType}, nil
+	})
 
 	summary := buildLatencySummary(probeCount, latencies)
 	diagnosis := buildDHCPDiagnosis(summary, errors)
 
-	return map[string]interface{}{
-		"service":           "dnsmasq_dhcp",
-		"interface":         iface,
-		"target_server":     dhcpServer,
-		"probe_count":       probeCount,
-		"timeout_ms":        timeout.Milliseconds(),
-		"probe_interval_ms": interval.Milliseconds(),
-		"summary":           summary,
-		"diagnosis":         diagnosis,
-		"results":           results,
-		"total_elapsed_ms":  time.Since(started).Milliseconds(),
-	}, nil
+	resp := newDiagnoseResponse("dnsmasq_dhcp", probeCount, timeout, interval, started, summary, diagnosis, results)
+	resp["interface"] = iface
+	resp["target_server"] = dhcpServer
+	return resp, nil
 }
 
 func (d *Dispatcher) handleDNSDiagnose(req json.RawMessage) (interface{}, error) {
@@ -419,33 +370,19 @@ func (d *Dispatcher) handleDNSDiagnose(req json.RawMessage) (interface{}, error)
 	interval := normalizeProbeInterval(payload.Data.ProbeIntervalM)
 
 	started := time.Now()
-	results := make([]probeResult, 0, probeCount)
-	latencies := make([]int64, 0, probeCount)
-	errors := make([]string, 0, probeCount)
 	byDomainLat := make(map[string][]int64, len(domains))
 	byDomainErr := make(map[string][]string, len(domains))
 
-	for i := 0; i < probeCount; i++ {
+	results, latencies, errors := runProbeSeries(probeCount, interval, func(i int) (time.Duration, probeResult, error) {
 		domain := domains[i%len(domains)]
 		dur, resolvedIP, err := probeDNSOnce(dnsServer, domain, timeout)
-		item := probeResult{Index: i + 1, ElapsedMS: dur.Milliseconds(), ElapsedUS: dur.Microseconds()}
 		if err != nil {
-			item.OK = false
-			item.Error = err.Error()
-			errors = append(errors, err.Error())
 			byDomainErr[domain] = append(byDomainErr[domain], err.Error())
-		} else {
-			item.OK = true
-			item.ResolvedIP = resolvedIP
-			latencies = append(latencies, dur.Milliseconds())
-			byDomainLat[domain] = append(byDomainLat[domain], dur.Milliseconds())
+			return dur, probeResult{}, err
 		}
-		results = append(results, item)
-
-		if i < probeCount-1 {
-			time.Sleep(interval)
-		}
-	}
+		byDomainLat[domain] = append(byDomainLat[domain], dur.Milliseconds())
+		return dur, probeResult{ResolvedIP: resolvedIP}, nil
+	})
 
 	summary := buildLatencySummary(probeCount, latencies)
 	diagnosis := buildDNSDiagnosis(summary, errors)
@@ -458,20 +395,50 @@ func (d *Dispatcher) handleDNSDiagnose(req json.RawMessage) (interface{}, error)
 		}
 	}
 
+	resp := newDiagnoseResponse("dnsmasq_dns", probeCount, timeout, interval, started, summary, diagnosis, results)
+	resp["target_server"] = dnsServer
+	resp["domains"] = domains
+	resp["domain"] = domains[0]
+	resp["per_domain"] = perDomainSummary
+	return resp, nil
+}
+
+func runProbeSeries(probeCount int, interval time.Duration, fn func(index int) (time.Duration, probeResult, error)) ([]probeResult, []int64, []string) {
+	results := make([]probeResult, 0, probeCount)
+	latencies := make([]int64, 0, probeCount)
+	errors := make([]string, 0, probeCount)
+	for i := 0; i < probeCount; i++ {
+		dur, item, err := fn(i)
+		item.Index = i + 1
+		item.ElapsedMS = dur.Milliseconds()
+		item.ElapsedUS = dur.Microseconds()
+		if err != nil {
+			item.OK = false
+			item.Error = err.Error()
+			errors = append(errors, err.Error())
+		} else {
+			item.OK = true
+			latencies = append(latencies, dur.Milliseconds())
+		}
+		results = append(results, item)
+		if i < probeCount-1 {
+			time.Sleep(interval)
+		}
+	}
+	return results, latencies, errors
+}
+
+func newDiagnoseResponse(service string, probeCount int, timeout, interval time.Duration, started time.Time, summary latencySummary, diagnosis map[string]interface{}, results []probeResult) map[string]interface{} {
 	return map[string]interface{}{
-		"service":           "dnsmasq_dns",
-		"target_server":     dnsServer,
-		"domains":           domains,
-		"domain":            domains[0],
+		"service":           service,
 		"probe_count":       probeCount,
 		"timeout_ms":        timeout.Milliseconds(),
 		"probe_interval_ms": interval.Milliseconds(),
 		"summary":           summary,
 		"diagnosis":         diagnosis,
-		"per_domain":        perDomainSummary,
 		"results":           results,
 		"total_elapsed_ms":  time.Since(started).Milliseconds(),
-	}, nil
+	}
 }
 
 func normalizeDNSDomains(single string, multiple []string) []string {
@@ -527,20 +494,13 @@ func normalizeProbeCount(v int) int {
 }
 
 func normalizeDNSProbeCount(v int, domainCount int) int {
-	if v <= 0 {
-		count := 5
-		if domainCount > count {
-			count = domainCount
-		}
-		if count > 50 {
-			count = 50
-		}
-		return count
+	if v > 0 {
+		return normalizeProbeCount(v)
 	}
-	if v > 50 {
-		return 50
+	if domainCount > 5 {
+		return normalizeProbeCount(domainCount)
 	}
-	return v
+	return 5
 }
 
 func normalizeTimeout(v int) time.Duration {
@@ -609,24 +569,28 @@ func percentile(sorted []int64, p int) int64 {
 	return sorted[idx]
 }
 
-func buildDHCPDiagnosis(summary latencySummary, errs []string) map[string]interface{} {
-	level := "good"
-	note := "dnsmasq DHCP service appears healthy"
-	suggestion := dhcpSuggestion(level)
+func newDiagnosisResult(level, note, suggestion string, errs []string) map[string]interface{} {
+	return map[string]interface{}{
+		"level":            level,
+		"note":             note,
+		"suggestion":       suggestion,
+		"error_samples":    uniqueStrings(errs, 3),
+		"for_ai_reference": true,
+	}
+}
 
+func buildDHCPDiagnosis(summary latencySummary, errs []string) map[string]interface{} {
 	if hasVirtualIfaceCreationFailure(errs) {
-		level = "critical"
-		note = "DHCP self-probe cannot create a temporary virtual interface on this kernel"
-		suggestion = "当前内核不支持 macvlan/veth，请启用相应内核模块（如 kmod-macvlan 或 kmod-veth）后再执行 DHCP 诊断"
-		return map[string]interface{}{
-			"level":            level,
-			"note":             note,
-			"suggestion":       suggestion,
-			"error_samples":    uniqueStrings(errs, 3),
-			"for_ai_reference": true,
-		}
+		return newDiagnosisResult(
+			"critical",
+			"DHCP self-probe cannot create a temporary virtual interface on this kernel",
+			"当前内核不支持 macvlan/veth，请启用相应内核模块（如 kmod-macvlan 或 kmod-veth）后再执行 DHCP 诊断",
+			errs,
+		)
 	}
 
+	level := "good"
+	note := "dnsmasq DHCP service appears healthy"
 	switch {
 	case summary.Success == 0:
 		level = "critical"
@@ -641,24 +605,13 @@ func buildDHCPDiagnosis(summary latencySummary, errs []string) map[string]interf
 		level = "warning"
 		note = "DHCP latency p95 is high"
 	}
-	suggestion = dhcpSuggestion(level)
-
-	return map[string]interface{}{
-		"level":            level,
-		"note":             note,
-		"suggestion":       suggestion,
-		"error_samples":    uniqueStrings(errs, 3),
-		"for_ai_reference": true,
-	}
+	return newDiagnosisResult(level, note, dhcpSuggestion(level), errs)
 }
 
 func hasVirtualIfaceCreationFailure(errs []string) bool {
 	for _, errText := range errs {
 		text := strings.ToLower(strings.TrimSpace(errText))
-		if strings.Contains(text, "virtual interface creation failed") {
-			return true
-		}
-		if strings.Contains(text, "rtnetlink answers: not supported") {
+		if strings.Contains(text, "virtual interface creation failed") || strings.Contains(text, "rtnetlink answers: not supported") {
 			return true
 		}
 	}
@@ -687,13 +640,7 @@ func buildDNSDiagnosis(summary latencySummary, errs []string) map[string]interfa
 		note = "DNS latency p95 is high"
 	}
 
-	return map[string]interface{}{
-		"level":            level,
-		"note":             note,
-		"suggestion":       dnsSuggestion(level),
-		"error_samples":    uniqueStrings(errs, 3),
-		"for_ai_reference": true,
-	}
+	return newDiagnosisResult(level, note, dnsSuggestion(level), errs)
 }
 
 func buildWebDiagnosis(summary latencySummary, errs []string, isHTTPS bool) map[string]interface{} {
@@ -720,13 +667,7 @@ func buildWebDiagnosis(summary latencySummary, errs []string, isHTTPS bool) map[
 		note = scheme + " service latency p95 is high"
 	}
 
-	return map[string]interface{}{
-		"level":            level,
-		"note":             note,
-		"suggestion":       webSuggestion(level, isHTTPS),
-		"error_samples":    uniqueStrings(errs, 3),
-		"for_ai_reference": true,
-	}
+	return newDiagnosisResult(level, note, webSuggestion(level, isHTTPS), errs)
 }
 
 func dhcpSuggestion(level string) string {
@@ -882,9 +823,6 @@ func runDHCPHandshake(bindIface, ifaceContext, serverIP string, timeout time.Dur
 		ackIP = offerIP
 	}
 	if ackServerID == "" {
-		ackServerID = serverID
-	}
-	if ackErr == nil && ackServerID == "" {
 		ackServerID = serverID
 	}
 	return time.Since(start), ackIP, ackServerID, "ack", nil
@@ -1114,6 +1052,13 @@ func withNetworkNamespace(nsName string, fn func() (time.Duration, string, strin
 	return fn()
 }
 
+func runDiagCmd(desc, name string, args ...string) error {
+	if out, err := exec.Command(name, args...).CombinedOutput(); err != nil {
+		return fmt.Errorf("%s failed: %v output=%s", desc, err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
 func prepareDHCPNetns(parentIface string) (string, string, string, net.HardwareAddr, func(), error) {
 	nsName := fmt.Sprintf("dhcpns-%x", randomBytes(3))
 	hostVeth := fmt.Sprintf("dhcph-%x", randomBytes(3))
@@ -1121,11 +1066,7 @@ func prepareDHCPNetns(parentIface string) (string, string, string, net.HardwareA
 	nsMAC := randomLocalAdminMAC()
 
 	run := func(cmd string, args ...string) error {
-		out, err := exec.Command(cmd, args...).CombinedOutput()
-		if err != nil {
-			return fmt.Errorf("%s %s failed: %v output=%s", cmd, strings.Join(args, " "), err, strings.TrimSpace(string(out)))
-		}
-		return nil
+		return runDiagCmd(cmd+" "+strings.Join(args, " "), cmd, args...)
 	}
 
 	cleanup := func() {
@@ -1133,36 +1074,23 @@ func prepareDHCPNetns(parentIface string) (string, string, string, net.HardwareA
 		_, _ = exec.Command("ip", "netns", "del", nsName).CombinedOutput()
 	}
 
-	if err := run("ip", "netns", "add", nsName); err != nil {
-		return "", "", "", nil, nil, err
+	steps := [][]string{
+		{"netns", "add", nsName},
+		{"link", "add", "name", hostVeth, "type", "veth", "peer", "name", nsVeth},
+		{"link", "set", "dev", hostVeth, "master", parentIface},
+		{"link", "set", "dev", hostVeth, "up"},
+		{"link", "set", "dev", nsVeth, "netns", nsName},
+		{"netns", "exec", nsName, "ip", "link", "set", "dev", "lo", "up"},
+		{"netns", "exec", nsName, "ip", "link", "set", "dev", nsVeth, "address", nsMAC.String()},
+		{"netns", "exec", nsName, "ip", "link", "set", "dev", nsVeth, "up"},
 	}
-	if err := run("ip", "link", "add", "name", hostVeth, "type", "veth", "peer", "name", nsVeth); err != nil {
-		cleanup()
-		return "", "", "", nil, nil, err
-	}
-	if err := run("ip", "link", "set", "dev", hostVeth, "master", parentIface); err != nil {
-		cleanup()
-		return "", "", "", nil, nil, err
-	}
-	if err := run("ip", "link", "set", "dev", hostVeth, "up"); err != nil {
-		cleanup()
-		return "", "", "", nil, nil, err
-	}
-	if err := run("ip", "link", "set", "dev", nsVeth, "netns", nsName); err != nil {
-		cleanup()
-		return "", "", "", nil, nil, err
-	}
-	if err := run("ip", "netns", "exec", nsName, "ip", "link", "set", "dev", "lo", "up"); err != nil {
-		cleanup()
-		return "", "", "", nil, nil, err
-	}
-	if err := run("ip", "netns", "exec", nsName, "ip", "link", "set", "dev", nsVeth, "address", nsMAC.String()); err != nil {
-		cleanup()
-		return "", "", "", nil, nil, err
-	}
-	if err := run("ip", "netns", "exec", nsName, "ip", "link", "set", "dev", nsVeth, "up"); err != nil {
-		cleanup()
-		return "", "", "", nil, nil, err
+	for i, args := range steps {
+		if err := run("ip", args...); err != nil {
+			if i > 0 {
+				cleanup()
+			}
+			return "", "", "", nil, nil, err
+		}
 	}
 
 	return nsName, hostVeth, nsVeth, nsMAC, cleanup, nil
@@ -1202,9 +1130,9 @@ func prepareTemporaryDHCPInterface(parentIface string) (string, net.HardwareAddr
 func setupProbeInterface(kind, parentIface, ifaceName, peerName string, mac net.HardwareAddr) (string, func(), error) {
 	switch kind {
 	case "macvlan":
-		return setupMacvlanProbeInterface(parentIface, ifaceName, mac)
+		return setupL2ProbeInterface("macvlan", "bridge", parentIface, ifaceName, mac)
 	case "ipvlan":
-		return setupIPvlanProbeInterface(parentIface, ifaceName, mac)
+		return setupL2ProbeInterface("ipvlan", "l2", parentIface, ifaceName, mac)
 	case "veth":
 		return setupVethProbeInterface(parentIface, ifaceName, peerName, mac)
 	default:
@@ -1275,77 +1203,45 @@ func isVirtualIfaceNotSupportedError(err error) bool {
 	return false
 }
 
-func setupMacvlanProbeInterface(parentIface, ifaceName string, mac net.HardwareAddr) (string, func(), error) {
-	if output, err := exec.Command("ip", "link", "add", "link", parentIface, "name", ifaceName, "type", "macvlan", "mode", "bridge").CombinedOutput(); err != nil {
-		return "", nil, fmt.Errorf("create macvlan failed: %v output=%s", err, strings.TrimSpace(string(output)))
+func setProbeIfaceMACAndUp(label, dev string, mac net.HardwareAddr) error {
+	if err := runDiagCmd("set mac on "+label, "ip", "link", "set", "dev", dev, "address", mac.String()); err != nil {
+		return err
 	}
-
-	cleanup := func() {
-		_, _ = exec.Command("ip", "link", "del", "dev", ifaceName).CombinedOutput()
-	}
-
-	if output, err := exec.Command("ip", "link", "set", "dev", ifaceName, "address", mac.String()).CombinedOutput(); err != nil {
-		cleanup()
-		return "", nil, fmt.Errorf("set mac on %s failed: %v output=%s", ifaceName, err, strings.TrimSpace(string(output)))
-	}
-
-	if output, err := exec.Command("ip", "link", "set", "dev", ifaceName, "up").CombinedOutput(); err != nil {
-		cleanup()
-		return "", nil, fmt.Errorf("bring up %s failed: %v output=%s", ifaceName, err, strings.TrimSpace(string(output)))
-	}
-
-	return ifaceName, cleanup, nil
+	return runDiagCmd("bring up "+label, "ip", "link", "set", "dev", dev, "up")
 }
 
-func setupIPvlanProbeInterface(parentIface, ifaceName string, mac net.HardwareAddr) (string, func(), error) {
-	if output, err := exec.Command("ip", "link", "add", "link", parentIface, "name", ifaceName, "type", "ipvlan", "mode", "l2").CombinedOutput(); err != nil {
-		return "", nil, fmt.Errorf("create ipvlan failed: %v output=%s", err, strings.TrimSpace(string(output)))
+func setupL2ProbeInterface(kind, mode, parentIface, ifaceName string, mac net.HardwareAddr) (string, func(), error) {
+	if err := runDiagCmd("create "+kind, "ip", "link", "add", "link", parentIface, "name", ifaceName, "type", kind, "mode", mode); err != nil {
+		return "", nil, err
 	}
-
 	cleanup := func() {
 		_, _ = exec.Command("ip", "link", "del", "dev", ifaceName).CombinedOutput()
 	}
-
-	if output, err := exec.Command("ip", "link", "set", "dev", ifaceName, "address", mac.String()).CombinedOutput(); err != nil {
+	if err := setProbeIfaceMACAndUp(ifaceName, ifaceName, mac); err != nil {
 		cleanup()
-		return "", nil, fmt.Errorf("set mac on %s failed: %v output=%s", ifaceName, err, strings.TrimSpace(string(output)))
+		return "", nil, err
 	}
-
-	if output, err := exec.Command("ip", "link", "set", "dev", ifaceName, "up").CombinedOutput(); err != nil {
-		cleanup()
-		return "", nil, fmt.Errorf("bring up %s failed: %v output=%s", ifaceName, err, strings.TrimSpace(string(output)))
-	}
-
 	return ifaceName, cleanup, nil
 }
 
 func setupVethProbeInterface(parentIface, ifaceName, peerName string, mac net.HardwareAddr) (string, func(), error) {
-	if output, err := exec.Command("ip", "link", "add", "name", ifaceName, "type", "veth", "peer", "name", peerName).CombinedOutput(); err != nil {
-		return "", nil, fmt.Errorf("create veth failed: %v output=%s", err, strings.TrimSpace(string(output)))
+	if err := runDiagCmd("create veth", "ip", "link", "add", "name", ifaceName, "type", "veth", "peer", "name", peerName); err != nil {
+		return "", nil, err
 	}
-
 	cleanup := func() {
 		_, _ = exec.Command("ip", "link", "del", "dev", ifaceName).CombinedOutput()
 	}
-
-	if output, err := exec.Command("ip", "link", "set", "dev", peerName, "master", parentIface).CombinedOutput(); err != nil {
+	if err := runDiagCmd("attach peer "+peerName+" to "+parentIface, "ip", "link", "set", "dev", peerName, "master", parentIface); err != nil {
 		cleanup()
-		return "", nil, fmt.Errorf("attach peer %s to %s failed: %v output=%s", peerName, parentIface, err, strings.TrimSpace(string(output)))
+		return "", nil, err
 	}
-
-	if output, err := exec.Command("ip", "link", "set", "dev", peerName, "address", mac.String()).CombinedOutput(); err != nil {
+	if err := setProbeIfaceMACAndUp("peer "+peerName, peerName, mac); err != nil {
 		cleanup()
-		return "", nil, fmt.Errorf("set mac on peer %s failed: %v output=%s", peerName, err, strings.TrimSpace(string(output)))
+		return "", nil, err
 	}
-
-	if output, err := exec.Command("ip", "link", "set", "dev", peerName, "up").CombinedOutput(); err != nil {
+	if err := runDiagCmd("bring up "+ifaceName, "ip", "link", "set", "dev", ifaceName, "up"); err != nil {
 		cleanup()
-		return "", nil, fmt.Errorf("bring up peer %s failed: %v output=%s", peerName, err, strings.TrimSpace(string(output)))
-	}
-
-	if output, err := exec.Command("ip", "link", "set", "dev", ifaceName, "up").CombinedOutput(); err != nil {
-		cleanup()
-		return "", nil, fmt.Errorf("bring up %s failed: %v output=%s", ifaceName, err, strings.TrimSpace(string(output)))
+		return "", nil, err
 	}
 
 	// For bridge parents, bind/send on the bridge-attached endpoint so packets
@@ -1429,7 +1325,7 @@ func probeWebOnce(client *http.Client, targetURL string, timeout time.Duration) 
 	return time.Since(start), resp.StatusCode, nil
 }
 
-func buildDHCPDiscoverPacket(xid []byte, chaddr []byte) []byte {
+func buildDHCPPacket(msgType byte, xid, chaddr []byte, extraOpts ...byte) []byte {
 	packet := make([]byte, 240)
 	packet[0] = 1
 	packet[1] = 1
@@ -1437,64 +1333,35 @@ func buildDHCPDiscoverPacket(xid []byte, chaddr []byte) []byte {
 	copy(packet[4:8], xid)
 	binary.BigEndian.PutUint16(packet[10:12], 0x8000)
 	copy(packet[28:28+len(chaddr)], chaddr)
-
-	packet[236] = 99
-	packet[237] = 130
-	packet[238] = 83
-	packet[239] = 99
+	copy(packet[236:240], []byte{99, 130, 83, 99})
 
 	hostname := []byte("clawwrt-diag")
 	clientID := append([]byte{1}, chaddr...)
-	options := []byte{
-		53, 1, 1,
-		55, 3, 1, 3, 6,
-	}
+	options := []byte{53, 1, msgType, 55, 3, 1, 3, 6}
+	options = append(options, extraOpts...)
 	options = append(options, 12, byte(len(hostname)))
 	options = append(options, hostname...)
 	options = append(options, 61, byte(len(clientID)))
 	options = append(options, clientID...)
 	options = append(options, 255)
-
 	return append(packet, options...)
 }
 
+func buildDHCPDiscoverPacket(xid []byte, chaddr []byte) []byte {
+	return buildDHCPPacket(1, xid, chaddr)
+}
+
 func buildDHCPRequestPacket(xid []byte, chaddr []byte, requestedIP net.IP, serverID net.IP) []byte {
-	packet := make([]byte, 240)
-	packet[0] = 1
-	packet[1] = 1
-	packet[2] = 6
-	copy(packet[4:8], xid)
-	binary.BigEndian.PutUint16(packet[10:12], 0x8000)
-	copy(packet[28:28+len(chaddr)], chaddr)
-
-	packet[236] = 99
-	packet[237] = 130
-	packet[238] = 83
-	packet[239] = 99
-
-	hostname := []byte("clawwrt-diag")
-	clientID := append([]byte{1}, chaddr...)
-	options := []byte{
-		53, 1, 3, // DHCPREQUEST
-		55, 3, 1, 3, 6,
-	}
-
+	var extra []byte
 	if requested := requestedIP.To4(); requested != nil {
-		options = append(options, 50, 4)
-		options = append(options, requested...)
+		extra = append(extra, 50, 4)
+		extra = append(extra, requested...)
 	}
 	if sid := serverID.To4(); sid != nil {
-		options = append(options, 54, 4)
-		options = append(options, sid...)
+		extra = append(extra, 54, 4)
+		extra = append(extra, sid...)
 	}
-
-	options = append(options, 12, byte(len(hostname)))
-	options = append(options, hostname...)
-	options = append(options, 61, byte(len(clientID)))
-	options = append(options, clientID...)
-	options = append(options, 255)
-
-	return append(packet, options...)
+	return buildDHCPPacket(3, xid, chaddr, extra...)
 }
 
 func parseDHCPResponseOptions(options []byte) (int, string) {

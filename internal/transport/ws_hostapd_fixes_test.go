@@ -436,13 +436,20 @@ func TestHostapdUnixSocket0600RescanAndMockWSIntegration(t *testing.T) {
 		t.Fatalf("expected ATTACH, got %q", string(buf[:n]))
 	}
 
-	// Verify local client socket has 0600 permissions (not 0666)
+	// Verify local client socket has 0600 permissions inside a 0700 private parent directory
 	info, err := os.Stat(peerAddr.Name)
 	if err != nil {
 		t.Fatalf("stat local wpa_ctrl socket %s failed: %v", peerAddr.Name, err)
 	}
 	if perm := info.Mode().Perm(); perm != 0600 {
 		t.Fatalf("expected local hostapd socket mode 0600, got %o", perm)
+	}
+	dirInfo, err := os.Stat(filepath.Dir(peerAddr.Name))
+	if err != nil {
+		t.Fatalf("stat local wpa_ctrl parent dir failed: %v", err)
+	}
+	if dperm := dirInfo.Mode().Perm(); dperm != 0700 {
+		t.Fatalf("expected local hostapd socket parent dir mode 0700, got %o", dperm)
 	}
 
 	// Reply OK and send AP-STA-CONNECTED event
